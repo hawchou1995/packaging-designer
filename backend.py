@@ -791,3 +791,116 @@ if __name__ == "__main__":
                   flutes=dict(sleeve="ABC", cap_top="ABC", cap_bottom="BC-HS"))
     print("plan 0310 rows:", pl["rows"][1])
     print("plan 0310 dims:", box_dim_rows("0310", pl["p"]))
+
+
+# ================================================================ 托盘（v1.0.17）
+def pallet_choices():
+    """界面用下拉选项（材料族 / 结构 / 进叉 / 常用尺寸 / 处理方式 / 校核基准）。"""
+    import pallet_lib as pl
+    return dict(families=pl.families(), structs=pl.structs(), entries=pl.entries(),
+                sizes=pl.sizes(),
+                treats=[("HT", "HT 热处理（芯温 ≥56 ℃ 且 ≥30 min）"),
+                        ("MB", "MB 溴甲烷熏蒸"), ("DH", "DH 介电加热"),
+                        ("SF", "SF 硫酰氟")],
+                oems=[(k, v["name"]) for k, v in pl.OEM.items()] + [("none", "不指定（只按国标）")])
+
+
+def pallet_plan(dims, family="plywood", struct="chuanzi", entry="four", deck="boards",
+                b=120.0, g=30.0, t_top=15.0, t_bot=0.0, bearer_w=80.0, cross_w=80.0,
+                dyn=1000.0, static=4000.0, rack=0.0, treat_code="HT", ipcc_no="",
+                oem="huawei", name="托盘", limits=None):
+    """即时计算（界面用，不落盘）。dims=(L, W, H 总高含面板)。"""
+    from pallet_core import Params, report
+    lim = dict(limits or {})
+    kw = {}
+    for k in ("lim_h", "lim_leg_w", "lim_entry_pref", "lim_entry_manual", "lim_gap"):
+        if lim.get(k) is not None:
+            kw[k] = lim[k]
+    p = Params(family=family, struct=struct, entry=entry, L=float(dims[0]), W=float(dims[1]),
+               H=float(dims[2]), deck=deck, b=float(b), g=float(g), t_top=float(t_top),
+               t_bot=float(t_bot), bearer_w=float(bearer_w), cross_w=float(cross_w),
+               dyn=float(dyn), static=float(static), rack=float(rack),
+               treat_code=treat_code, ipcc_no=ipcc_no, oem=oem, name=name, **kw)
+    errs, rows, d = report(p)
+    return p, rows, d, errs
+
+
+def run_pallet(dims, outdir, prefix="", family="plywood", struct="chuanzi", entry="four",
+               deck="boards", b=120.0, g=30.0, t_top=15.0, t_bot=0.0, bearer_w=80.0,
+               cross_w=80.0, dyn=1000.0, static=4000.0, rack=0.0, treat_code="HT",
+               ipcc_no="", oem="huawei", name="托盘", limits=None, frame=None,
+               scale=None, progress=None, full=True):
+    """托盘一键出图：A3 图纸 + 1:1 DXF + STEP/STL + 参数表（不出报价，按用户口径）。"""
+    from pallet_core import test_plan, compliance_lines
+    import pallet_lib as PL
+    from pallet_draw import build_sheet, render_axo
+    from pallet_model import items, write_dxf, export_step, write_stl, stl_check
+
+    p, rows, d, errs = pallet_plan(dims, family, struct, entry, deck, b, g, t_top, t_bot,
+                                   bearer_w, cross_w, dyn, static, rack, treat_code,
+                                   ipcc_no, oem, name, limits)
+    if errs:
+        raise ValueError("；".join(errs))
+    L, W, H = p.L, p.W, p.H
+    os.makedirs(outdir, exist_ok=True)
+    pre = _pre(prefix)
+    files = [write_dxf(p, d, os.path.join(outdir, pre + "托盘展开图_1-1.dxf"))]
+    _say(progress, "正在出图纸（俯视 + 主视 + 侧视 + 轴测）…")
+    fig = build_sheet(p, d, meta=frame_meta(frame), scale=scale)
+    rows += _scale_row(fig)
+    files += _save_pdf_png_svg(fig, outdir, pre + "图纸-托盘三视图+轴测图_A3")
+    if full:
+        _say(progress, "正在出独立轴测图…")
+        files += render_axo(p, d, os.path.join(outdir, pre + "轴测图"))
+    head = [f"# {name}（{PL.STRUCTS[struct]['name']} · {PL.ENTRY[entry]['name']}）参数表", ""]
+    body = [f"- {k}：{v}" if v != "" else "" for k, v in rows]
+    body += ["", "## BOM", ""]
+    body += [f"- {nm}：{n:g} {unit}（{spec}）" for nm, n, spec, unit in d["bom"]]
+    body += ["", "## 试验选择（GB/T 4995-2025 · 方法按 GB/T 4996-2025）", ""]
+    body += [f"- {t}：{w}（{s}）" for t, w, s in test_plan(p, d)]
+    body += ["", f"- 注：{PL.TESTS_NOTE}"]
+    body += ["", "## 合规声明（图纸技术要求原文）", ""]
+    body += [f"- {s}" for s in compliance_lines(p, d)]
+    if d["checks"]:
+        body += ["", "## 校核提示（须处理）", ""]
+        body += [f"- {t}（依据 {s}）" for t, s in d["checks"]]
+    if not full:
+        files.append(_md(outdir, pre + "参数表.md", head + body))
+        return Result(files, rows, d)
+    _say(progress, "正在建三维模型（STEP / STL）…")
+    it = items(p, d)
+    stp = os.path.join(outdir, pre + "三维模型-托盘.step")
+    bb = export_step(stp, it)
+    assert abs((bb[3] - bb[0]) - L) < 0.05 and abs((bb[4] - bb[1]) - W) < 0.05, \
+        f"STEP 包围盒与外廓不符：{(bb[3]-bb[0], bb[4]-bb[1])} vs {(L, W)}"
+    assert abs((bb[5] - bb[2]) - H) < 0.05, f"STEP 高度不符：{bb[5]-bb[2]} vs {H}"
+    files.append(stp)
+    stl = os.path.join(outdir, pre + "三维模型-托盘.stl")
+    write_stl(stl, it)
+    stl_check(stl)
+    files.append(stl)
+    files.append(_md(outdir, pre + "参数表.md", head + body))
+    return Result(files, rows, d)
+
+
+def run_pallet_selftest(out):
+    """冻结包自检用的托盘用例（覆盖 5 类材料 × 4 种结构 × 进出叉）。"""
+    cases = [
+        ("ply_chuanzi", dict(family="plywood", struct="chuanzi", entry="four",
+                             dims=(1200, 800, 126))),
+        ("wood_jiujiao", dict(family="solidwood", struct="jiujiao", entry="four",
+                              dims=(1200, 1000, 150), ipcc_no="CN-3100")),
+        ("wood_tianzi", dict(family="solidwood", struct="tianzi", entry="two",
+                             dims=(1140, 1140, 150), t_top=20.0)),
+        ("plastic_rizi", dict(family="plastic", struct="rizi", entry="two",
+                              dims=(1200, 1000, 150), t_top=25.0)),
+        ("honeycomb_chuanzi", dict(family="honeycomb", struct="chuanzi", entry="four",
+                                   dims=(1200, 1000, 120), t_top=20.0)),
+        ("corner_jiujiao", dict(family="papercorner", struct="jiujiao", entry="four",
+                                dims=(1000, 800, 130), t_top=20.0)),
+    ]
+    res = []
+    for tag, kw in cases:
+        r = run_pallet(outdir=os.path.join(out, "pallet_" + tag), prefix="ST", **kw)
+        res.append((tag, len(r.files), r.d["entry_actual"]))
+    return res

@@ -25,16 +25,18 @@ from box0210_3d import draw_scene, stl_check, _tri_normal
 
 # ---------------------------------------------------------------- 1:1 轮廓 DXF
 def write_dxf(p: Params, path: str):
-    import ezdxf
-    doc = ezdxf.new("R2010")
-    doc.layers.add("CUT", color=7)
-    doc.layers.add("NOTES", color=8)
+    """1:1 轮廓 DXF（v1.0.17：走 core.dxfutil —— R2000 + GBK + 中文字样式 + 真尺寸标注）。"""
+    import dxfutil as du
+    doc = du.new_doc()
     msp = doc.modelspace()
-    msp.add_lwpolyline([(0, 0), (p.L, 0), (p.L, p.W), (0, p.W)],
-                       close=True, dxfattribs={"layer": "CUT"})
-    note = f"{p.name}  {p.L:g} x {p.W:g} x {p.H:g} mm"
-    msp.add_text(note, height=8.0, dxfattribs={"layer": "NOTES"}).set_placement((0.0, p.W + 15.0))
-    doc.saveas(path)
+    du.poly(msp, [(0, 0), (p.L, 0), (p.L, p.W), (0, p.W)], layer="CUT", close=True)
+    du.note(msp, f"{p.name}  {p.L:g} x {p.W:g} x {p.H:g} mm（1:1 轮廓，CUT 层=裁切轮廓）",
+            (0.0, p.W + 15.0), h=8.0)
+    # 真尺寸标注：长 / 宽 / 厚
+    du.dim_lin(msp, (0, 0), (p.L, 0), (0.0, -12.0))
+    du.dim_lin(msp, (0, 0), (0, p.W), (-12.0, 0.0), angle=90.0)
+    du.dim_lin(msp, (p.L, 0), (p.L, p.H), (p.L + 12.0, 0.0), angle=90.0, text=f"厚 {p.H:g}")
+    du.save(doc, path)
     return path
 
 

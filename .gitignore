@@ -2,6 +2,9 @@
 build*/
 dist*/
 dist/
+
+# host 侧元数据（PI-Desktop 的会话/计划产物，不属于本项目）
+.pi/
 dist101/
 build_tmp/
 build101/

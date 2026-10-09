@@ -35,20 +35,21 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QLabel, 
 
 import theme
 from dialogs import APP_NAME, SettingsDialog
-from pages import BlockPage, BoxPage, GridPage, SheetPage
+from pages import BlockPage, BoxPage, GridPage, PalletPage, SheetPage
 from settings import Settings
 
 NAV = [("片材", "薄板 · 三视图 + 数模"),
        ("仿形垫块", "开槽垫块 · 边距自动"),
        ("网格刀卡", "V1 / V2 排布 · 收容数"),
-       ("瓦楞纸箱", "0201 / 0310 / 0312")]
+       ("瓦楞纸箱", "0201 / 0310 / 0312"),
+       ("托盘", "五类材料 · 四结构 · 进出叉校核")]
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = Settings()
-        self.setWindowTitle(f"{APP_NAME} 1.0.16")
+        self.setWindowTitle(f"{APP_NAME} 1.0.17")
         ic = theme.icon_path("app.ico")
         if os.path.exists(ic):
             self.setWindowIcon(QIcon(ic))
@@ -114,7 +115,8 @@ class MainWindow(QMainWindow):
         # ------- 页面 -------
         self.stack = QStackedWidget()
         self.pages = [SheetPage(self.settings), BlockPage(self.settings),
-                      GridPage(self.settings), BoxPage(self.settings)]
+                      GridPage(self.settings), BoxPage(self.settings),
+                      PalletPage(self.settings)]
         for p in self.pages:
             self.stack.addWidget(p)
         h.addWidget(self.stack, 1)
@@ -234,12 +236,13 @@ def main():
                        ("0312", dict(base="BC", lid="BC"))):
             r = backend.run_box(bx, (400, 300, 200), os.path.join(out, bx), prefix="ST", flutes=fl)
             print(bx, len(r.files), flush=True)
-        # v1.0.16：0312 底箱/天盖**混搭楞型**（接舌/摇盖归底箱 → 区间按底箱取）——
-        # 这条必须进冻结包自检：用户当场就是手点这个组合撞到「glue_w 超出标准区间」。
         r = backend.run_box("0312", (1140, 740, 670), os.path.join(out, "0312mix"), prefix="ST",
                             flutes=dict(base="BC", lid="C"))
         _rows = dict(r.rows)
         print("0312mix", len(r.files), "粘舌 底箱/天盖 =", _rows.get("粘舌 底箱/天盖"), flush=True)
+        # v1.0.17：托盘模块（5 类材料 × 4 种结构 × 进/出叉；含 DXF 中文与装配层自检）
+        for tag, nfiles, entry_actual in backend.run_pallet_selftest(out):
+            print("pallet", tag, nfiles, entry_actual, flush=True)
         print("SELFTEST OK", out, flush=True)
         return 0
     if "--shot-dialog" in sys.argv:      # 自检：渲染设置/关于对话框

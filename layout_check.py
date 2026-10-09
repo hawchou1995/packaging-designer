@@ -318,6 +318,29 @@ def main():
         bc.report(bc.Params(L=2500, W=150, H=200, sl=60, sw=100, sh=60, gap=60))[2]),
         (244.0, 128.0)))
 
+    # v1.0.17 托盘（计划要求的 4 个算例：结构 × 进叉 × 材质）
+    plc = load("plc", os.path.join(CORE, "pallet_core.py"))
+    pld = load("pld", os.path.join(CORE, "pallet_draw.py"))
+    _pal = (("托盘 1200×1000×150 川字四向", dict(L=1200, W=1000, H=150, struct="chuanzi",
+                                              entry="four", family="plywood")),
+            ("托盘 1140×1140×150 田字四向", dict(L=1140, W=1140, H=150, struct="tianzi",
+                                              entry="four", family="plywood")),
+            ("托盘 1200×800×126 九脚双向", dict(L=1200, W=800, H=126, struct="jiujiao",
+                                             entry="two", family="solidwood",
+                                             ipcc_no="CN-3100")),
+            ("托盘 1200×1000×120 蜂窝纸", dict(L=1200, W=1000, H=120, struct="chuanzi",
+                                            entry="four", family="honeycomb")),
+            ("托盘 1200×1000×150 塑料日字", dict(L=1200, W=1000, H=150, struct="rizi",
+                                             entry="two", family="plastic")),
+            ("托盘 800×600×130 纸护角九脚", dict(L=800, W=600, H=130, struct="jiujiao",
+                                              entry="four", family="papercorner")))
+    for tag, args in _pal:
+        def mk(args=args):
+            p_ = plc.Params(**args)
+            _e, _r, d_ = plc.report(p_)
+            return pld.build_sheet(p_, d_)
+        cases.append((tag, "pallet", mk, (400.0, 270.0)))
+
     for tag, mod, mk, region in cases:
         if only and only not in tag and only != mod:
             continue

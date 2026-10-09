@@ -15,39 +15,45 @@ def _shift(pts, dx, dy):
 
 
 def write_dxf(p: Params, dxf_path: str):
-    import ezdxf
+    """1:1 展开图 DXF（底箱 + 天盖两张料，v1.0.17：走 core.dxfutil + 真尺寸标注）。"""
+    import dxfutil as du
     bo, bc, bi = dieline_base(p)
     lo, lc, lcuts, li = dieline_lid(p)
     dx = bi["blank_w"] + 80.0               # lid blank placed right of the base blank
-    doc = ezdxf.new("R2010", setup=True)
-    doc.header["$INSUNITS"] = 4
-    doc.layers.add("CUT", color=1, lineweight=35)
-    doc.layers.add("CREASE", color=5, linetype="DASHED", lineweight=18)
-    doc.layers.add("NOTES", color=7)
+    doc = du.new_doc(layers={"CUT": dict(color=1, lineweight=35),
+                             "CREASE": dict(color=5, linetype="DASHED", lineweight=18)})
     msp = doc.modelspace()
-    msp.add_lwpolyline(_shift(bo, 0, -li["blank_h"]), close=True, dxfattribs={"layer": "CUT"})
-    msp.add_lwpolyline(_shift(lo, dx, -li["blank_h"]), close=True, dxfattribs={"layer": "CUT"})
+    du.poly(msp, _shift(bo, 0, -li["blank_h"]), layer="CUT", close=True)
+    du.poly(msp, _shift(lo, dx, -li["blank_h"]), layer="CUT", close=True)
     for a, b in bc:
-        msp.add_line((a[0], a[1] - li["blank_h"]), (b[0], b[1] - li["blank_h"]),
-                     dxfattribs={"layer": "CREASE"})
+        du.seg(msp, (a[0], a[1] - li["blank_h"]), (b[0], b[1] - li["blank_h"]), layer="CREASE")
     for a, b in lc:
-        msp.add_line((a[0] + dx, a[1] - li["blank_h"]), (b[0] + dx, b[1] - li["blank_h"]),
-                     dxfattribs={"layer": "CREASE"})
+        du.seg(msp, (a[0] + dx, a[1] - li["blank_h"]), (b[0] + dx, b[1] - li["blank_h"]),
+               layer="CREASE")
     for a, b in lcuts:
-        msp.add_line((a[0] + dx, a[1] - li["blank_h"]), (b[0] + dx, b[1] - li["blank_h"]),
-                     dxfattribs={"layer": "CUT"})
+        du.seg(msp, (a[0] + dx, a[1] - li["blank_h"]), (b[0] + dx, b[1] - li["blank_h"]),
+               layer="CUT")
     notes = [
-        "FEFCO 0312 - Half Slotted Container with Lid (HSC base + flat-top telescoping lid) / board t_base=%.1f t_lid=%.1f / mm / 1:1" % (p.tb, p.tl),
-        f"Assembled outer {p.L:g}x{p.W:g}x{p.H:g}  Lid outer {p.L:g}x{p.W:g} inner {p.L-2*p.tl:g}x{p.W-2*p.tl:g}",
-        f"Base outer {p.base_L:g}x{p.base_W:g} mfr {p.base_Lm:g}x{p.base_Wm:g}  bottom flaps {p.base_fo:g}/{p.base_fi:g}",
-        f"Lid: centre {p.lid_Lm:g}x{p.lid_Wm:g} wall blank {p.lid_wall_blank:g} (cover depth {p.cover_depth:g}) wrap corners glue/staple",
-        f"Left blank = base {bi['blank_w']:g}x{bi['blank_h']:g}; right blank = lid {li['blank_w']:g}x{li['blank_h']:g}",
-        "CUT layer = cut, CREASE layer = score (dashed). Lid blank at origin; base blank left.",
+        "FEFCO 0312 - HSC base + flat-top telescoping lid / board t_base=%.1f t_lid=%.1f / mm / 1:1"
+        % (p.tb, p.tl),
+        f"装配外尺寸 {p.L:g}×{p.W:g}×{p.H:g}  天盖外 {p.L:g}×{p.W:g} 天盖内 {p.L-2*p.tl:g}×{p.W-2*p.tl:g}",
+        f"底箱外 {p.base_L:g}×{p.base_W:g}  制造 {p.base_Lm:g}×{p.base_Wm:g}  摇盖 {p.base_fo:g}/{p.base_fi:g}",
+        f"天盖：中板 {p.lid_Lm:g}×{p.lid_Wm:g} 墙条展开 {p.lid_wall_blank:g}（罩深 {p.cover_depth:g}）四角包角粘/钉",
+        f"左料 = 底箱 {bi['blank_w']:g}×{bi['blank_h']:g}；右料 = 天盖 {li['blank_w']:g}×{li['blank_h']:g}",
+        "CUT 层=裁切  CREASE 层=压线（虚线）。天盖料在右，底箱料在左（同一基线）。",
     ]
     y_notes = -li["blank_h"] - 25.0
-    for i, s in enumerate(notes):
-        msp.add_text(s, height=6, dxfattribs={"layer": "NOTES"}).set_placement((0.0, y_notes - i * 10.0))
-    doc.saveas(dxf_path)
+    du.note_block(msp, notes, (0.0, y_notes), h=6.0, dy=10.0)
+    # ---- 真尺寸标注：底箱 / 天盖 展开长/高 ----
+    y0 = -li["blank_h"]
+    du.dim_lin(msp, (0, y0), (bi["blank_w"], y0), (0, y0 - 16.0), text=f"底箱展开长 {bi['blank_w']:g}")
+    du.dim_lin(msp, (0, y0), (0, y0 + bi["blank_h"]), (-16.0, y0), angle=90.0,
+               text=f"底箱展开高 {bi['blank_h']:g}")
+    du.dim_lin(msp, (dx, y0), (dx + li["blank_w"], y0), (dx, y0 - 16.0),
+               text=f"天盖展开长 {li['blank_w']:g}")
+    du.dim_lin(msp, (dx, y0), (dx, y0 + li["blank_h"]), (dx + li["blank_w"] + 16.0, y0),
+               angle=90.0, text=f"天盖展开高 {li['blank_h']:g}")
+    du.save(doc, dxf_path)
     return dxf_path
 
 

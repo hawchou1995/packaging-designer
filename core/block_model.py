@@ -190,24 +190,31 @@ def draw_axo_clean(ax, items_list, azim=-45.0, elev=35.264):
 
 
 def write_dxf(p, d, path):
-    import ezdxf
-    doc = ezdxf.new("R2010")
-    doc.layers.add("CUT", color=7)
-    doc.layers.add("NOTES", color=8)
+    """1:1 俯视轮廓 DXF（v1.0.17：走 core.dxfutil —— R2000 + GBK + 中文字样式 + 真尺寸标注）。"""
+    import dxfutil as du
+    doc = du.new_doc()
     msp = doc.modelspace()
-    msp.add_lwpolyline([(0, 0), (p.L, 0), (p.L, p.W), (0, p.W)], close=True,
-                       dxfattribs={"layer": "CUT"})
+    du.poly(msp, [(0, 0), (p.L, 0), (p.L, p.W), (0, p.W)], layer="CUT", close=True)
     for (a, b) in d["slots"]:
         if d["through"]:
             ys = (0.0, p.W)
         else:
             ys = (d["sy0"], d["sy1"])
-        msp.add_lwpolyline([(a, ys[0]), (b, ys[0]), (b, ys[1]), (a, ys[1])], close=True,
-                           dxfattribs={"layer": "CUT"})
-    msp.add_text(f"{p.name} {p.L:g}x{p.W:g}x{p.H:g}  开槽 {p.sl:g}x{p.sw:g}x{p.sh:g} x{d['n']}  "
+        du.poly(msp, [(a, ys[0]), (b, ys[0]), (b, ys[1]), (a, ys[1])], layer="CUT", close=True)
+    du.note(msp, f"{p.name} {p.L:g}x{p.W:g}x{p.H:g}  开槽 {p.sl:g}x{p.sw:g}x{p.sh:g} x{d['n']}  "
                  f"间距 {p.gap:g}  边距 左{d['margin_l']:g}/右{d['margin_r']:g}",
-                 height=12.0, dxfattribs={"layer": "NOTES"}).set_placement((0.0, p.W + 30.0))
-    doc.saveas(path)
+            (0.0, p.W + 30.0), h=12.0)
+    # 真尺寸标注：外形长/宽 + 首个槽的槽长/槽宽 + 左端边距
+    du.dim_lin(msp, (0, 0), (p.L, 0), (0.0, -18.0))
+    du.dim_lin(msp, (0, 0), (0, p.W), (-18.0, 0.0), angle=90.0)
+    if d["slots"]:
+        a0, b0 = d["slots"][0]
+        du.dim_lin(msp, (a0, 0), (b0, 0), (a0, -34.0), text=f"槽长 {p.sl:g}")
+        if len(d["slots"]) > 1:
+            a1, _ = d["slots"][1]
+            du.dim_lin(msp, (a0, 0), (a1, 0), (a0, -50.0), text=f"间距 {p.gap:g}")
+        du.dim_lin(msp, (0, 0), (a0, 0), (-8.0, 0.0), text=f"边距 {d['margin_l']:g}")
+    du.save(doc, path)
     return path
 
 

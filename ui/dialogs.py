@@ -14,7 +14,7 @@ import theme
 GITHUB_URL = "https://github.com/hawchou1995/packaging-designer"
 AUTHOR = "周豪 · 供应链管理部"
 APP_NAME = "包装设计器 Packaging Designer"
-VERSION = "1.0.16"
+VERSION = "1.0.17"
 DESC = ("面向瓦楞纸包装的参数量出图工具：片材、仿形垫块、网格刀卡、FEFCO 0201 / 0310 / 0312 纸箱。\n"
         "一次输入即产出 A3 图纸（展开图 + 轴测图 + GB 图框）、1:1 DXF、STEP/STL 数模与参数表。")
 
@@ -136,7 +136,7 @@ class SettingsDialog(QDialog):
         rows = [("作者", AUTHOR),
                 ("开源地址", GITHUB_URL),
                 ("数据来源", "公司包材汇总表（楞型 / 厚度 / 边压 / 耐破）"),
-                ("制图依据", "GB/T 10609.1 · GB/T 14689 · GB/T 14690 · GB/T 6543-2025 · GB/T 6544 · FEFCO 目录"),
+                ("制图依据", "GB/T 10609.1 · GB/T 14689 · GB/T 14690 · GB/T 6543-2025 · GB/T 6544 · FEFCO 目录 · 托盘：GB/T 2934-2007 / GB/T 4995-2025 / GB/T 4996-2025 / GB/T 31148-2022 / GB/T 15234-2025 / GB/T 3716-2023 · 出口检疫 ISPM 15"),
                 ("技术栈", "Python · PySide6 · matplotlib · ezdxf · OpenCascade(OCP) · PyInstaller + NSIS")]
         g = QFormLayout()
         g.setHorizontalSpacing(14)

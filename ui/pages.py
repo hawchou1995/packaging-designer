@@ -1048,3 +1048,152 @@ class BoxPage(BasePage):
         return backend.box_export(self._box(), plan, outdir, prefix=prefix,
                                   frame=self.frame(), scale=self.f_scale.value(),
                                   progress=self._pg(worker), full=self.full())
+
+
+# ================================================================ 托盘（v1.0.17 新增）
+class PalletPage(BasePage):
+    """托盘页：5 类材料 × 4 种结构 × 双向/四向进叉；按外尺寸出图，带国标/OEM 校核。"""
+    title = "托盘"
+    subtitle = ("按外尺寸（长×宽×总高含面板）+ 材料族 + 结构型式 + 进叉形式 → A3 图纸 + 1:1 DXF "
+                "+ STEP/STL + 参数表；逐向校核叉孔净宽/间距/墩宽/进叉高度（带标准与主机厂条款来源）。")
+    preview_name = "图纸-托盘三视图+轴测图_A3"
+    temp_key = "pallet"
+
+    def build_form(self):
+        import pallet_lib as pl
+
+        c0 = self.card("常用平面尺寸（点一下自动填长宽）")
+        g0 = RowGrid(1)
+        self.f_size = seg_field("标准规格", [(k, v["name"]) for k, v in pl.SIZES.items()],
+                                "1200x800", on_change=self._size_pick, compact=True)
+        g0.add(self.f_size)
+        c0.add(g0)
+
+        c = self.card("外形与结构")
+        g = RowGrid(2)
+        self.f_L = num_field("外长 L（mm）", 1200.0, 100, 20000, 10, 1, on_change=self._touched)
+        self.f_W = num_field("外宽 W（mm）", 800.0, 100, 20000, 10, 1, on_change=self._touched)
+        self.f_H = num_field("总高 H（含面板，mm）", 126.0, 40, 2000, 1, 1,
+                             on_change=self._touched, hint="面板上表面到地面")
+        self.f_fam = seg_field("材料族", [(c_, n) for c_, n in pl.families()], "plywood",
+                               on_change=self._touched, label_w=64, compact=True)
+        self.f_struct = seg_field("结构型式", [(c_, s["name"]) for c_, s in pl.STRUCTS.items()],
+                                  "chuanzi", on_change=self._touched, label_w=64, compact=True)
+        self.f_entry = seg_field("进叉形式", [(c_, e["name"]) for c_, e in pl.ENTRY.items()],
+                                 "four", on_change=self._touched, label_w=64, compact=True)
+        for r in (self.f_L, self.f_W, self.f_H):
+            g.add(r)
+        g.next_row()
+        for r in (self.f_fam, self.f_struct, self.f_entry):
+            g.add(r, span=True)
+        c.add(g)
+
+        c2 = self.card("面板与构件")
+        g2 = RowGrid(2)
+        self.f_deck = seg_field("顶铺板", [("boards", "板条"), ("solid", "满铺")], "boards",
+                                on_change=self._touched)
+        self.f_b = num_field("板条宽（mm）", 120.0, 20, 2000, 5, 1, on_change=self._touched)
+        self.f_g = num_field("板条间距（mm）", 30.0, 0, 1000, 5, 1, on_change=self._touched)
+        self.f_ttop = num_field("顶铺板厚（mm）", 15.0, 3, 100, 1, 1, on_change=self._touched,
+                                hint="塑料填名义面板厚")
+        self.f_tbot = num_field("底铺板厚（mm）", 0.0, 0, 100, 1, 1, on_change=self._touched,
+                                hint="0 = 单面")
+        self.f_bw = num_field("墩/纵梁宽（mm）", 80.0, 20, 200, 5, 1, on_change=self._touched,
+                              hint="华为表6 ≤160")
+        self.f_cw = num_field("横撑宽（mm）", 80.0, 20, 200, 5, 1, on_change=self._touched)
+        for r in (self.f_deck, self.f_b, self.f_g, self.f_ttop, self.f_tbot, self.f_bw, self.f_cw):
+            g2.add(r)
+        c2.add(g2)
+
+        c3 = self.card("载重与合规")
+        g3 = RowGrid(2)
+        self.f_dyn = num_field("动载（kg）", 1000.0, 0, 20000, 10, 0, on_change=self._touched)
+        self.f_static = num_field("静载（kg）", 4000.0, 0, 40000, 50, 0, on_change=self._touched)
+        self.f_rack = num_field("货架载（kg）", 0.0, 0, 20000, 50, 0, on_change=self._touched,
+                                hint="0 = 未使用")
+        self.f_oem = seg_field("校核基准",
+                               [(k, v["name"].split(" ")[0]) for k, v in pl.OEM.items()]
+                               + [("none", "仅国标")],
+                               "huawei", on_change=self._touched, label_w=64, compact=True)
+        self.f_treat = seg_field("处理方式（实木）",
+                                 [("HT", "HT 热处理"), ("MB", "MB 熏蒸"),
+                                  ("DH", "DH 介电"), ("SF", "SF 硫酰氟")],
+                                 "HT", on_change=self._touched, label_w=84, compact=True)
+        self.f_ipcc = text_field("IPPC 处理机构编号", "", placeholder="如 3100（CN-3100-HT）",
+                                 on_change=self._touched)
+        self.f_name = text_field("名称", "托盘", on_change=self._touched)
+        for r in (self.f_dyn, self.f_static, self.f_rack):
+            g3.add(r)
+        g3.next_row()
+        for r in (self.f_oem, self.f_treat, self.f_ipcc, self.f_name):
+            g3.add(r, span=True)
+        c3.add(g3)
+
+        c4 = self.card("图纸比例")
+        g4 = RowGrid(1)
+        g4.add(self.scale_field())
+        c4.add(g4)
+        self.form.addStretch(1)
+
+    def _size_pick(self, *_):
+        import pallet_lib as pl
+        s = pl.SIZES.get(self.f_size.seg.value())
+        if s:
+            self.f_L.widget.setValue(s["L"])
+            self.f_W.widget.setValue(s["W"])
+        super()._touched()
+
+    def _args(self):
+        return dict(dims=(self.f_L.widget.value(), self.f_W.widget.value(),
+                          self.f_H.widget.value()),
+                    family=self.f_fam.seg.value(), struct=self.f_struct.seg.value(),
+                    entry=self.f_entry.seg.value(), deck=self.f_deck.seg.value(),
+                    b=self.f_b.widget.value(), g=self.f_g.widget.value(),
+                    t_top=self.f_ttop.widget.value(), t_bot=self.f_tbot.widget.value(),
+                    bearer_w=self.f_bw.widget.value(), cross_w=self.f_cw.widget.value(),
+                    dyn=self.f_dyn.widget.value(), static=self.f_static.widget.value(),
+                    rack=self.f_rack.widget.value(), treat_code=self.f_treat.seg.value(),
+                    ipcc_no=self.f_ipcc.widget.text().strip(), oem=self.f_oem.seg.value(),
+                    name=self.f_name.widget.text().strip() or "托盘")
+
+    @staticmethod
+    def _g(v):
+        return "—" if v is None else f"{v:g}"
+
+    def refresh(self):
+        a = self._args()
+        try:
+            _p, rows, d, errs = backend.pallet_plan(**a)
+        except (Exception, SystemExit) as e:
+            self.table.set_rows([("参数错误", str(e))])
+            self.btn_gen.setEnabled(False)
+            self.busy.err(str(e))
+            return
+        actual = {"four": "四向进叉", "two": "双向进叉", "none": "无可用方向"}.get(
+            d["entry_actual"], d["entry_actual"])
+        entry_rows = [
+            ("实际进叉形式", f"{actual}（按构件排布逐向校核得出）"),
+            ("短边进叉（货叉沿长向）",
+             f"净宽 {d['open_x']:g} · 间距 {self._g(d['gap_x_min'])} · {d['state_x']}"),
+            ("长边进叉（货叉沿宽向）",
+             f"净宽 {d['open_y']:g} · 间距 {self._g(d['gap_y_min'])} · {d['state_y']}"),
+        ]
+        self.table.set_groups([("尺寸与结构", rows),
+                               ("进叉校核（逐向）", entry_rows),
+                               ("校核提示", d["checks"] or [("状态", "全部满足（按当前判据）")])])
+        self.btn_gen.setEnabled(not errs)
+        self.busy.info("；".join(errs) if errs else
+                       ("；".join(t for t, _ in d["checks"]) if d["checks"] else "参数就绪"))
+
+    def sig(self):
+        a = self._args()
+        return (a["dims"], a["family"], a["struct"], a["entry"], a["deck"], a["b"], a["g"],
+                a["t_top"], a["t_bot"], a["bearer_w"], a["cross_w"], a["dyn"], a["static"],
+                a["rack"], a["treat_code"], a["ipcc_no"], a["oem"], a["name"],
+                self.f_scale.value(), self.full())
+
+    def generate(self, outdir, prefix, worker=None):
+        a = self._args()
+        return backend.run_pallet(outdir=outdir, prefix=prefix, frame=self.frame(),
+                                  scale=self.f_scale.value(), progress=self._pg(worker),
+                                  full=self.full(), **a)

@@ -22,7 +22,7 @@ from grid_core import PAD_LABEL
 FOLD_STYLE = dict(color="k", lw=0.5, ls=(0, (6, 2, 1, 2)), zorder=12)
 # 短折弯线用（一个周期 ≈ 4.9pt，1.7mm 的线段也能看出「划—点—划」）
 FOLD_STYLE_S = dict(color="k", lw=0.5, ls=(0, (2.2, 1.0, 0.7, 1.0)), zorder=12)
-from grid_model import items as model_items, _slot_centers, _fold_tabs
+from grid_model import items as model_items, _slot_centers, top_view_segments
 
 
 def _slots(margin, n, pitch, t):
@@ -106,12 +106,6 @@ def build_sheet(p, d, scale=None, page=(420.0, 297.0), meta: dict = None):
     PLX, PLY = 48.0, ROW1
     T = mk(PLX, PLY)
     fig._plan_T = (PLX, ROW1, s)      # 检查器复用同一变换，避免两边各算一套坐标
-    xs_l = _slots(d["margin_l"], d["slots_long"], d["pitch_l"], t)
-    ys_w = _slots(d["margin_w"], d["slots_short"], d["pitch_w"], t)
-    def line(a, b, horiz, fx):
-        (x0, y0), (x1, y1) = (T(a, fx), T(b, fx)) if horiz else (T(fx, a), T(fx, b))
-        ax.plot([x0, x1], [y0, y1], color="k", lw=0.7, zorder=11)
-
     def cut(x0d, y0d, x1d, y1d):
         (a, b), (c, e) = T(x0d, y0d), T(x1d, y1d)
         ax.plot([a, c], [b, e], color="k", lw=0.7, zorder=11)
@@ -131,52 +125,14 @@ def build_sheet(p, d, scale=None, page=(420.0, 297.0), meta: dict = None):
     #     俯视投影 = 卡端的直角“L”（本体棱线 + 垂直短条），不是本体的延长线；
     #   · 沿卡长方向只占一个板厚 t（自卡端向内，不越出卡端）；
     #   · 折向取容器中心侧 → 折边恒在容器内，不会捅出箱壁。
-    tabs = _fold_tabs(p, d)
-    # 折弯线（折边根部，= fold_edge 指定的那条边）在本体棱线上的占位。
-    # 本体棱线在该区间必须断开，否则实线会把点划线的折弯线盖住（看起来像裁切）。
-    span_l, span_s = {}, {}
-    for tx0, tx1, ty0, ty1, is_long, fe in tabs:
-        if is_long:
-            span_l.setdefault(round(ty0 if fe == "y0" else ty1, 6), []).append((tx0, tx1))
-        else:
-            span_s.setdefault(round(tx0 if fe == "x0" else tx1, 6), []).append((ty0, ty1))
-
-    def _seg(a, b, horiz, fx, gaps):
-        """沿 a→b 画线，遇 gaps（同方向区间）断开。"""
-        prev = a
-        for (g0, g1) in sorted(gaps):
-            if g1 <= prev + 1e-9:
-                continue
-            if g0 >= b - 1e-9:
-                break
-            if g0 > prev + 1e-9:
-                line(prev, g0, horiz, fx)
-            prev = max(prev, g1)
-        if prev < b - 1e-9:
-            line(prev, b, horiz, fx)
-
-    for yc in ys_w:                                      # 长卡（上开槽）
-        y_near, y_far = yc - t / 2, yc + t / 2
-        for e in (y_near, y_far):
-            gaps = [(xc - t / 2, xc + t / 2) for xc in xs_l]
-            gaps += span_l.get(round(e, 6), [])
-            _seg(0.0, p.L, True, e, gaps)
-        line(y_near, y_far, False, 0.0)                  # 卡端面（折弯处的转角棱）
-        line(y_near, y_far, False, p.L)
-    for xc in xs_l:                                      # 短卡（下开槽）
-        x_near, x_far = xc - t / 2, xc + t / 2
-        for e in (x_near, x_far):
-            _seg(0.0, p.W, False, e, span_s.get(round(e, 6), []))
-        line(x_near, x_far, True, 0.0)
-        line(x_near, x_far, True, p.W)
-    for tx0, tx1, ty0, ty1, is_long, fold_edge in tabs:
-        # 折边竖板投影（俯视）：**根部（本体料面侧）那条边 = 折弯线 → 点划线**；
-        # 其余三边（折边外端 = 展开料自由边、以及两条板厚投影边）= 裁切边 → 实线。
-        # 用户 2026-09-18：「折边折叠处改为虚线（折弯线），实线意味着裁切，制作时就是裁断的」。
-        edges = {"x0": (tx0, ty0, tx0, ty1), "x1": (tx1, ty0, tx1, ty1),
-                 "y0": (tx0, ty0, tx1, ty0), "y1": (tx0, ty1, tx1, ty1)}
-        for key, (a, b, c, e) in edges.items():
-            (foldln if key == fold_edge else cut)(a, b, c, e)
+    # 线段清单来自 grid_model.top_view_segments —— **唯一真值源**：
+    # 这里只做坐标变换与线型分派，几何一律不在这里重算（否则又成两套口径）。
+    #   · 折边竖板投影：根部（本体料面侧）那条边 = 折弯线 → 点划线；
+    #     其余三边（折边外端自由边 + 两条板厚投影边）= 裁切边 → 实线。
+    #     用户 2026-09-18：「折边折叠处改为虚线（折弯线），实线意味着裁切」。
+    #   · 本体棱线在折弯线区间必须断开，否则实线会盖住点划线。
+    for kind, (sx0, sy0), (sx1, sy1) in top_view_segments(p, d):
+        (foldln if kind == "fold" else cut)(sx0, sy0, sx1, sy1)
     # 尺寸链带（边距 / 板厚 / 格距）：距俯视图 6mm（按比例）→ 标签写在线下方
     yb = T(0, p.W + 6)[1]
     dim_h(ax, T(0, p.W + 6)[0], T(d["margin_l"], p.W + 6)[0], yb, f"{d['margin_l']:g}")

@@ -56,7 +56,7 @@ def verify(dist_dir):
 
 
 def main():
-    dist = sys.argv[1] if len(sys.argv) > 1 else "dist116"   # 默认必须跟 installer/setup.nsi 的 SRC_DIR 一致
+    dist = sys.argv[1] if len(sys.argv) > 1 else "dist117"   # 默认必须跟 installer/setup.nsi 的 SRC_DIR 一致
     print(f"=== 打包 {dist} ===")
     r = subprocess.run([PYI, "--noconfirm", "--clean",
                         "--distpath", os.path.join(HERE, dist),
@@ -83,13 +83,29 @@ def main():
     rr = subprocess.run([exe, "--selftest", out], cwd=HERE, capture_output=True,
                         text=True, errors="replace", env=env)
     tail = [l for l in ((rr.stdout or "") + (rr.stderr or "")).splitlines()
-            if l.startswith(("sheet", "block", "grid", "0201", "0310", "0312", "SELFTEST"))]
+            if l.startswith(("sheet", "block", "grid", "0201", "0310", "0312", "pallet", "SELFTEST"))]
     print("  " + " | ".join(tail[-7:]))
     ok = "SELFTEST OK" in (rr.stdout or "")
     print("  结果:", "PASS" if ok else f"FAIL（exit={rr.returncode}）")
+    # v1.0.17：冻结包产出的 DXF 也要过体检 —— 现场「DXF 标注乱码」当年正是靠
+    # 「门禁只看图纸与几何、DXF 一个字没验」活过了 16 个版本。
+    print("\n=== 冻结包 DXF 体检（编码/字体/汉字往返/尺寸实体/装配层）===")
+    dxf_ok = True
+    try:
+        dd = subprocess.run([sys.executable, os.path.join(HERE, "dxf_check.py"), out],
+                            cwd=HERE, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", env=env, timeout=600)
+        dtxt = (dd.stdout or "") + (dd.stderr or "")
+        for line in dtxt.strip().splitlines()[-3:]:
+            print("  " + line)
+        dxf_ok = (dd.returncode == 0)
+    except Exception as e:                       # noqa: BLE001
+        print(f"  ✗ dxf_check 运行失败：{type(e).__name__} {e}")
+        dxf_ok = False
+    print("  结果:", "PASS" if dxf_ok else "FAIL")
     print("\n=== 冻结包 GUI 冒烟（设置/关于 对话框实机构造）===")
     gui_ok = gui_smoke(dist)
-    return 0 if ok and gui_ok else 1
+    return 0 if (ok and dxf_ok and gui_ok) else 1
 
 def gui_smoke(dist):
     """v1.0.14 新增：真的把「设置/关于」对话框构造一次（离屏截图为证）。

@@ -11,46 +11,50 @@ def _shift(pts, dx, dy):
 
 
 def write_dxf(p: Params, dxf_path: str):
-    import ezdxf
+    """1:1 展开图 DXF（围框 + 两盖三张料，v1.0.17：走 core.dxfutil + 真尺寸标注）。"""
+    import dxfutil as du
     so, sc, si_s = dieline_sleeve(p)
     co_t, cc_t, cuts_t, ci_t = dieline_cap(p, "top")
     co_b, cc_b, cuts_b, ci_b = dieline_cap(p, "bot")
     dy = -(si_s["blank_h"] + 80.0)          # cap blanks placed below the sleeve
-    doc = ezdxf.new("R2010", setup=True)
-    doc.header["$INSUNITS"] = 4
-    doc.layers.add("CUT", color=1, lineweight=35)
-    doc.layers.add("CREASE", color=5, linetype="DASHED", lineweight=18)
-    doc.layers.add("NOTES", color=7)
+    doc = du.new_doc(layers={"CUT": dict(color=1, lineweight=35),
+                             "CREASE": dict(color=5, linetype="DASHED", lineweight=18)})
     msp = doc.modelspace()
-    msp.add_lwpolyline(so, close=True, dxfattribs={"layer": "CUT"})
+    du.poly(msp, so, layer="CUT", close=True)
     cap_set = [(co_b, cc_b, cuts_b, 0.0), (co_t, cc_t, cuts_t, ci_b["blank_w"] + 60.0)]
     for (co, cc, cuts, cdx) in cap_set:
-        msp.add_lwpolyline(_shift(co, cdx, dy), close=True, dxfattribs={"layer": "CUT"})
+        du.poly(msp, _shift(co, cdx, dy), layer="CUT", close=True)
         for a, b in cc:
-            msp.add_line((a[0] + cdx, a[1] + dy), (b[0] + cdx, b[1] + dy),
-                         dxfattribs={"layer": "CREASE"})
+            du.seg(msp, (a[0] + cdx, a[1] + dy), (b[0] + cdx, b[1] + dy), layer="CREASE")
         for a, b in cuts:
-            msp.add_line((a[0] + cdx, a[1] + dy), (b[0] + cdx, b[1] + dy),
-                         dxfattribs={"layer": "CUT"})
+            du.seg(msp, (a[0] + cdx, a[1] + dy), (b[0] + cdx, b[1] + dy), layer="CUT")
     for a, b in sc:
-        msp.add_line(a, b, dxfattribs={"layer": "CREASE"})
+        du.seg(msp, a, b, layer="CREASE")
     same_caps = abs(p.tc - p.tc2) < 1e-9
     notes = [
         "FEFCO 0310 - Sleeve with Slotted Tray and End-to-End Lid / board t_sleeve=%.1f t_cap_top=%.1f t_cap_bot=%.1f / mm / 1:1"
         % (p.ts, p.tc, p.tc2),
-        f"Assembled outer {p.L:g}x{p.W:g}x{p.H:g}  Cap outer {p.L:g}x{p.W:g} inner {p.L-2*p.tcmax:g}x{p.W-2*p.tcmax:g}",
-        f"Sleeve outer {p.sleeve_L:g}x{p.sleeve_W:g}x{p.sleeve_H:g} mfr {p.sleeve_Lm:g}x{p.sleeve_Wm:g}"
-        + ("  Caps x2 identical" if same_caps else "  Caps differ (see below)"),
-        f"Cap bottom: centre {p.cap_Lm_bot:g}x{p.cap_Wm_bot:g} wall blank {p.wall_blank_bot:g}",
-        f"Cap top:    centre {p.cap_Lm:g}x{p.cap_Wm:g} wall blank {p.wall_blank:g}",
-        f"Top blank = sleeve {si_s['blank_w']:g}x{si_s['blank_h']:g}; cap blanks {ci_b['blank_w']:g}x{ci_b['blank_h']:g} (bottom)"
-        f" + {ci_t['blank_w']:g}x{ci_t['blank_h']:g} (top)",
-        "CUT layer = cut, CREASE layer = score (dashed). Origin = sleeve blank lower-left.",
+        f"装配外尺寸 {p.L:g}×{p.W:g}×{p.H:g}  盖外 {p.L:g}×{p.W:g} 盖内 {p.L-2*p.tcmax:g}×{p.W-2*p.tcmax:g}",
+        f"围框外 {p.sleeve_L:g}×{p.sleeve_W:g}×{p.sleeve_H:g}  制造 {p.sleeve_Lm:g}×{p.sleeve_Wm:g}"
+        + ("  两盖相同（只画一份尺寸）" if same_caps else "  两盖不同（见下两行）"),
+        f"下盖：中板 {p.cap_Lm_bot:g}×{p.cap_Wm_bot:g} 墙条展开 {p.wall_blank_bot:g}",
+        f"上盖：中板 {p.cap_Lm:g}×{p.cap_Wm:g} 墙条展开 {p.wall_blank:g}",
+        f"围框展开 {si_s['blank_w']:g}×{si_s['blank_h']:g}；盖展开 {ci_b['blank_w']:g}×{ci_b['blank_h']:g}（下）"
+        f" + {ci_t['blank_w']:g}×{ci_t['blank_h']:g}（上）",
+        "CUT 层=裁切  CREASE 层=压线（虚线）。原点 = 围框展开料左下。",
     ]
     y_notes = dy - max(ci_t["blank_h"], ci_b["blank_h"]) - 20.0
-    for i, s in enumerate(notes):
-        msp.add_text(s, height=6, dxfattribs={"layer": "NOTES"}).set_placement((0.0, y_notes - i * 10.0))
-    doc.saveas(dxf_path)
+    du.note_block(msp, notes, (0.0, y_notes), h=6.0, dy=10.0)
+    # ---- 真尺寸标注：围框展开长/高 + 两盖展开长/高 + 盖墙条 ----
+    du.dim_lin(msp, (0, 0), (si_s["blank_w"], 0), (0, -16.0), text=f"围框展开长 {si_s['blank_w']:g}")
+    du.dim_lin(msp, (0, 0), (0, si_s["blank_h"]), (-16.0, 0), angle=90.0,
+               text=f"围框展开高 {si_s['blank_h']:g}")
+    for (co, cc, cuts, cdx), tag, ci in ((cap_set[0], "下盖", ci_b), (cap_set[1], "上盖", ci_t)):
+        du.dim_lin(msp, (cdx, dy), (cdx + ci["blank_w"], dy), (cdx, dy - 16.0),
+                   text=f"{tag}展开长 {ci['blank_w']:g}")
+        du.dim_lin(msp, (cdx, dy), (cdx, dy + ci["blank_h"]), (cdx - 16.0, dy), angle=90.0,
+                   text=f"{tag}展开高 {ci['blank_h']:g}")
+    du.save(doc, dxf_path)
     return dxf_path
 
 

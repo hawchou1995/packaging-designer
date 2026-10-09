@@ -8,29 +8,43 @@ from box0210_core import Params, dieline, layout, report
 
 # ---------------------------------------------------------------- DXF (1:1 mm)
 def write_dxf(p: Params, dxf_path: str):
-    import ezdxf
+    """1:1 展开图 DXF（v1.0.17：走 core.dxfutil —— R2000 + GBK + 中文字样式 + 真尺寸标注）。"""
+    import dxfutil as du
     outline, creases, info = dieline(p)
-    doc = ezdxf.new("R2010", setup=True)
-    doc.header["$INSUNITS"] = 4          # mm
-    doc.layers.add("CUT", color=1, lineweight=35)                    # red solid
-    doc.layers.add("CREASE", color=5, linetype="DASHED", lineweight=18)  # blue dashed
-    doc.layers.add("NOTES", color=7)
+    g = layout(p)
+    doc = du.new_doc(layers={"CUT": dict(color=1, lineweight=35),
+                             "CREASE": dict(color=5, linetype="DASHED", lineweight=18)})
     msp = doc.modelspace()
+    # 展开图带圆弧（收舌倒圆），必须用 xyb（带凸度）写入 —— 这是唯一保留的直写
     msp.add_lwpolyline([(x, y, b) for x, y, b in outline], format="xyb",
                        close=True, dxfattribs={"layer": "CUT"})
     for a, b in creases:
-        msp.add_line(a, b, dxfattribs={"layer": "CREASE"})
+        du.seg(msp, a, b, layer="CREASE")
     y_notes = -p.lid_depth - p.tuck_depth - 12.0
     notes = [
         "FEFCO 0210 straight tuck carton / BC double wall t=7.0 / units mm / scale 1:1",
-        f"Outer {p.L:g}x{p.W:g}x{p.H:g}  Inner {p.Li:g}x{p.Wi:g}x{p.Hi:g}  Mfr {p.Lm:g}x{p.Wm:g}x{p.Hm:g}",
-        f"Blank {info['blank_w']:g}x{info['blank_h']:g}   CUT layer = through cut, CREASE layer = score (dashed)",
-        "Origin = band lower-left (back panel bottom-left).  Allowances per public FEFCO 0210 dielines;",
-        "no factory correction factors applied (edit parameters to adapt).",
+        f"外尺寸 {p.L:g}×{p.W:g}×{p.H:g}  内尺寸 {p.Li:g}×{p.Wi:g}×{p.Hi:g}  制造尺寸 {p.Lm:g}×{p.Wm:g}×{p.Hm:g}",
+        f"展开 {info['blank_w']:g}×{info['blank_h']:g}   CUT 层=裁切（实线，含收舌倒圆）  CREASE 层=压线（虚线）",
+        f"盖深 {p.lid_depth:g}  收舌深 {p.tuck_depth:g} / 宽 {p.tuck_w:g}  粘舌 {p.glue_w:g}",
+        "原点 = 展开料左下（底侧收舌之外）。公开口径，未加厂方修正系数。",
     ]
-    for i, s in enumerate(notes):
-        msp.add_text(s, height=5.5, dxfattribs={"layer": "NOTES"}).set_placement((0.0, y_notes - i * 9.0))
-    doc.saveas(dxf_path)
+    du.note_block(msp, notes, (g["X0"], y_notes), h=5.5, dy=9.0)
+    # ---- 真尺寸标注 ----
+    X0, X1, X5 = g["X0"], g["X1"], g["X5"]
+    du.dim_lin(msp, (X0, g["Yb_bot"]), (X5, g["Yb_bot"]), (X0, g["Yb_bot"] - 14.0),
+               text=f"展开长 {info['blank_w']:g}")
+    du.dim_lin(msp, (X0, g["Yb_bot"]), (X0, g["Yt_top"]), (X0 - 14.0, g["Yb_bot"]), angle=90.0,
+               text=f"展开高 {info['blank_h']:g}")
+    du.dim_lin(msp, (X0, g["Y0"]), (X1, g["Y0"]), (X0, g["Y0"] - 14.0), text=f"粘舌 {p.glue_w:g}")
+    du.dim_lin(msp, (X1, g["Y1"]), (X1, g["Yt_lid"]), (X1 + 12.0, g["Y1"]), angle=90.0,
+               text=f"盖深 {p.lid_depth:g}")
+    du.dim_lin(msp, (X1, g["Yt_lid"]), (X1, g["Yt_top"]), (X1 + 12.0, g["Yt_lid"]), angle=90.0,
+               text=f"收舌 {p.tuck_depth:g}")
+    du.dim_lin(msp, (X1, g["Y0"]), (X1, g["Y1"]), (X1 + 30.0, g["Y0"]), angle=90.0,
+               text=f"箱高 {p.Hm:g}")
+    du.dim_lin(msp, (X1, g["Y0"]), (X2, g["Y0"]), (X1, g["Y0"] - 30.0), text=f"背 {p.Lm:g}")
+    du.dim_lin(msp, (X2, g["Y0"]), (X3, g["Y0"]), (X2, g["Y0"] - 46.0), text=f"侧 {p.Wm:g}")
+    du.save(doc, dxf_path)
     return dxf_path
 
 

@@ -8,28 +8,42 @@ from box0210_2d import dim_h, dim_v, g, _font_family, _today, save_sheet_png_svg
 
 
 def write_dxf(p: Params, dxf_path: str):
-    import ezdxf
+    """1:1 展开图 DXF（v1.0.17：走 core.dxfutil —— R2000 + GBK + 中文字样式 + 真尺寸标注）。"""
+    import dxfutil as du
     outline, creases, info = dieline(p)
-    doc = ezdxf.new("R2010", setup=True)
-    doc.header["$INSUNITS"] = 4
-    doc.layers.add("CUT", color=1, lineweight=35)
-    doc.layers.add("CREASE", color=5, linetype="DASHED", lineweight=18)
-    doc.layers.add("NOTES", color=7)
+    g = layout(p)
+    doc = du.new_doc(layers={"CUT": dict(color=1, lineweight=35),
+                             "CREASE": dict(color=5, linetype="DASHED", lineweight=18)})
     msp = doc.modelspace()
-    msp.add_lwpolyline([(x, y) for (x, y) in outline], close=True, dxfattribs={"layer": "CUT"})
+    du.poly(msp, [(x, y) for (x, y) in outline], layer="CUT", close=True)
     for a, b in creases:
-        msp.add_line(a, b, dxfattribs={"layer": "CREASE"})
+        du.seg(msp, a, b, layer="CREASE")
     y_notes = -p.fo - 12.0
     notes = [
         "FEFCO 0201 Regular Slotted Container (RSC) / BC double wall t=7.0 / units mm / scale 1:1",
-        f"Outer {p.L:g}x{p.W:g}x{p.H:g}  Inner {p.Li:g}x{p.Wi:g}x{p.Hi:g}  Mfr {p.Lm:g}x{p.Wm:g}x{p.Hm:g}",
-        f"Outer flaps {p.fo:g} (=Wm/2+{p.flap_gain:g})  Inner flaps {p.fi:g} (=Wm/2-{p.flap_reduce:g})  Slot {p.slot_w:g}  Lap {p.glue_w:g}",
-        f"Blank {info['blank_w']:g}x{info['blank_h']:g}   CUT layer = through cut, CREASE layer = score (dashed)",
-        "Origin = blank lower-left. Allowances per public practice; no factory correction factors applied.",
+        f"外尺寸 {p.L:g}×{p.W:g}×{p.H:g}  内尺寸 {p.Li:g}×{p.Wi:g}×{p.Hi:g}  制造尺寸 {p.Lm:g}×{p.Wm:g}×{p.Hm:g}",
+        f"外摇盖深 {p.fo:g}（= 宽制/2+{p.flap_gain:g}）  内摇盖深 {p.fi:g}（= 宽制/2−{p.flap_reduce:g}）  "
+        f"开槽宽 {p.slot_w:g}  粘舌 {p.glue_w:g}",
+        f"展开 {info['blank_w']:g}×{info['blank_h']:g}   CUT 层=裁切（实线）  CREASE 层=压线（虚线）",
+        "原点 = 展开料左下（粘舌左下）。余量按公开口径，未加厂方修正系数。",
     ]
-    for i, s in enumerate(notes):
-        msp.add_text(s, height=5.5, dxfattribs={"layer": "NOTES"}).set_placement((0.0, y_notes - i * 9.0))
-    doc.saveas(dxf_path)
+    du.note_block(msp, notes, (g["X0"], y_notes), h=5.5, dy=9.0)
+    # ---- 真尺寸标注（GB/T 4458.4 排布：互不相交、逐层外让） ----
+    X0, X1, X5 = g["X0"], g["X1"], g["X5"]
+    Y0, Y1 = g["Y0"], g["Y1"]
+    Yb_o, Yt_o = g["Yb_o"], g["Yt_o"]
+    du.dim_lin(msp, (X0, Yb_o), (X5, Yb_o), (X0, Yb_o - 14.0), text=f"展开长 {info['blank_w']:g}")
+    du.dim_lin(msp, (X0, Yb_o), (X0, Yt_o), (X0 - 14.0, Yb_o), angle=90.0,
+               text=f"展开高 {info['blank_h']:g}")
+    du.dim_lin(msp, (X0, Y0), (X1, Y0), (X0, Y0 - 14.0), text=f"粘舌 {p.glue_w:g}")
+    du.dim_lin(msp, (g["X2a"], Y1), (g["X2b"], Y1), (g["X2a"], Y1 + 10.0), text=f"槽 {p.slot_w:g}")
+    du.dim_lin(msp, (g["X2b"], Y1), (g["X2b"], Yt_o), (g["X2b"] + 12.0, Y1), angle=90.0,
+               text=f"外摇盖 {p.fo:g}")
+    du.dim_lin(msp, (g["X3a"], Y0), (g["X3a"], Y1), (g["X3a"] + 12.0, Y0), angle=90.0,
+               text=f"箱高 {p.Hm:g}")
+    du.dim_lin(msp, (g["X1"], Y0), (g["X2"], Y0), (g["X1"], Y0 - 30.0), text=f"端 {p.Wm:g}")
+    du.dim_lin(msp, (g["X2"], Y0), (g["X3"], Y0), (g["X2"], Y0 - 46.0), text=f"侧 {p.Lm:g}")
+    du.save(doc, dxf_path)
     return dxf_path
 
 

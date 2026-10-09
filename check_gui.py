@@ -176,6 +176,39 @@ def main():
             continue
         run_case(app, pg, os.path.join(OUT, tag), tag, tag, report)
 
+    # 5) 托盘（v1.0.17 新增页）：五类材料 × 结构 × 进叉；含「四向不达标」的可行动拦阻
+    pg = w.pages[4]
+    print("\n=== 托盘页（v1.0.17）===")
+    pg.f_size.seg.set_value("1200x800"); pg._size_pick()
+    pg.f_H.widget.setValue(126.0)
+    pg.f_fam.seg.set_value("plywood"); pg.f_struct.seg.set_value("chuanzi")
+    pg.f_entry.seg.set_value("four"); pg.refresh()
+    _rows = [(pg.table.item(i, 0).text() if pg.table.item(i, 0) else "",
+              pg.table.item(i, 1).text() if pg.table.item(i, 1) else "")
+             for i in range(pg.table.rowCount())]
+    print("托盘 进叉校核行:", [r for r in _rows if "进叉" in r[0]][:3])
+    print("托盘 生成按钮:", pg.btn_gen.isEnabled(), "|", pg.busy.status.text()[:60])
+
+    # 实木 + 九脚：校验 IPPC 编号缺失会被提示
+    pg.f_fam.seg.set_value("solidwood"); pg.f_struct.seg.set_value("jiujiao")
+    pg.f_size.seg.set_value("1200x1000"); pg._size_pick()
+    pg.f_H.widget.setValue(150.0); pg.refresh()
+    print("实木无编号提示:",
+          any("处理机构编号" in (pg.table.item(i, 0).text() or "")
+              or "处理机构编号" in (pg.table.item(i, 1).text() or "")
+              for i in range(pg.table.rowCount())))
+    pg.f_ipcc.widget.setText("CN-3100"); pg.refresh()
+    run_case(app, pg, os.path.join(OUT, "pallet"), "托盘", "托盘 实木九脚四向", report)
+
+    # 结构×进叉的边界：田字 + 很宽的横撑 → 只一向可用时给出可行动提示
+    pg.f_fam.seg.set_value("plywood"); pg.f_struct.seg.set_value("rizi")
+    pg.f_entry.seg.set_value("four"); pg.f_size.seg.set_value("1200x800"); pg._size_pick()
+    pg.f_H.widget.setValue(150.0); pg.f_cw.widget.setValue(300.0); pg.refresh()
+    _txt = " ".join((pg.table.item(i, 0).text() or "") + (pg.table.item(i, 1).text() or "")
+                    for i in range(pg.table.rowCount()))
+    print("托盘 只一向达标时的提示:", "达标" in _txt, "|", pg.busy.status.text()[:70])
+    pg.f_cw.widget.setValue(80.0); pg.refresh()
+
     # 6) 对话框冒烟（v1.0.14 新增）：设置/关于 + 图框字段这两处此前**零自动化覆盖**，
     #    所以「容器 QWidget 被循环变量顶掉 → 连坐 QFormLayout 被析构 → already deleted」
     #    从 v1.0.0 存活到 v1.0.13。以后构造不成功 / 返回错对象 / 保存不回写，这里直接红。
@@ -255,8 +288,25 @@ def main():
     for tag, n_gen, n_out, msg, ok, _miss in report:
         bad += 0 if ok else 1
         print(f"  {'✓' if ok else '✗'} {tag:14s} 生成 {n_gen:3d} → 导出 {n_out:3d}  {msg}")
-    print("RESULT:", "PASS" if not bad and not bad_dlg else f"FAIL {bad + bad_dlg}")
-    return 1 if (bad or bad_dlg) else 0
+    # v1.0.17：GUI 链路上出的 DXF 也要过体检 —— 否则「界面点得动、DXF 是乱码」
+    # 这种事又会像 v1.0.0~v1.0.16 那样一路发出去（门禁只看图纸与几何）。
+    print("\n=== DXF 体检（GUI 产出目录）===")
+    import dxf_check as _dc
+    _files = []
+    for _r in (OUT,):
+        for _root, _dirs, _fns in os.walk(_r):
+            _files += [os.path.join(_root, _f) for _f in _fns if _f.lower().endswith(".dxf")]
+    _bad_dxf = []
+    for _f in _files:
+        _probs, _st = _dc.check_file(_f)
+        if _probs:
+            _bad_dxf.append((os.path.basename(_f), _probs[:2]))
+    print(f"  文件 {len(_files)} 个 · 问题 {len(_bad_dxf)} 个")
+    for _n, _p in _bad_dxf[:5]:
+        print(f"    ✗ {_n}: {_p}")
+    print("RESULT:", "PASS" if not bad and not bad_dlg and not _bad_dxf
+          else f"FAIL {bad + bad_dlg + len(_bad_dxf)}")
+    return 1 if (bad or bad_dlg or _bad_dxf) else 0
 
 
 if __name__ == "__main__":
