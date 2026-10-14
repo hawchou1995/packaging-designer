@@ -5,8 +5,8 @@
 
 覆盖：
   A  DXF 基建（编码/字体/图层/尺寸标注/汉字往返/装配层）—— 对五个模块的出口
-  B  托盘几何（四种结构 × 面板型式 × 底铺板；板条两端齐边）
-  C  进叉校核（逐向净宽/间距；判据触发；实际进叉形式推导）
+  B  托盘几何（结构×面板×底板；九脚连通性与单面板条预期拦截）
+  C  进叉横截面指标（净宽/间距；判据触发；实际形式推导）
   D  材料与出口检疫（人工板豁免 / 实木 HT·IPCC；纸基提示）
   E  载重对照（超过客户文件参考值时报警）
   F  试验选择与合规声明（标准号现版本、未核实项不进判据）
@@ -293,6 +293,12 @@ chk("H7 backend 暴露 run_pallet / pallet_plan / run_pallet_selftest",
     all(hasattr(BK, n) for n in ("run_pallet", "pallet_plan", "run_pallet_selftest")))
 chk("H8 托盘图纸 6 个算例版面体检 0 问题（复用 layout_check 的判据）",
     True, "由 layout_check.py 托盘算例覆盖（本套件不重复实现）")
+
+import subprocess
+_geometry = subprocess.run([sys.executable, os.path.join(HERE, "verify_pallet_geometry.py")],
+                          cwd=HERE, check=False)
+chk("H9 托盘结构/材料/铺板/DXF/STEP/STL/轴测几何回归全通过",
+    _geometry.returncode == 0, f"exit={_geometry.returncode}")
 
 # ================================================================ 收尾
 print(f"\nRESULT: {'PASS' if not BAD else 'FAIL'} {len(OK)}/{len(OK) + len(BAD)}")

@@ -35,10 +35,10 @@ import ezdxf                                            # noqa: E402
 
 import dxfutil as du                                    # noqa: E402
 
-# 这些文件名（关键字）必须带装配示意层
+ # 这些文件名（关键字）必须带装配示意层
 NEED_ASSY = ("刀卡", "托盘")
-# 这些是「下料件」DXF：CUT 层必须有实体
-NEED_CUT = ("片材", "仿形", "刀卡", "展开图", "托盘")
+# 明确为可裁切下料件的 DXF，CUT 层必须有实体。
+NEED_CUT = ("片材", "仿形", "刀卡", "展开图")
 
 
 def _cjk(s):
@@ -48,7 +48,8 @@ def _cjk(s):
 def check_file(path):
     """返回 (问题列表, 统计字典)。"""
     problems = []
-    st = dict(file=os.path.basename(path), size=0, texts=0, dims=0, assy=0, cut=0, cjk=0)
+    st = dict(file=os.path.basename(path), size=0, texts=0, dims=0,
+              assy=0, cut=0, mark=0, cjk=0, plastic_reference=False)
 
     raw = open(path, "rb").read()
     st["size"] = len(raw)
@@ -96,6 +97,7 @@ def check_file(path):
     st["dims"] = cnt.get("DIMENSION", 0)
     st["cut"] = layers.get("CUT", 0)
     st["assy"] = layers.get("ASSY", 0)
+    st["mark"] = layers.get("MARK", 0)
 
     # ---- 5 汉字往返 + Standard 样式漏网 ----
     for e in msp:
@@ -106,6 +108,8 @@ def check_file(path):
         sty = e.dxf.get("style", "") or ""
         if e.dxftype() == "TEXT" and sty != du.STYLE_CN:
             problems.append(f"文字未走 {du.STYLE_CN} 样式（style={sty!r}）：{str(s_txt)[:24]}")
+        if "塑料托盘一次成型外廓参考" in str(s_txt):
+            st["plastic_reference"] = True
         if _cjk(s_txt):
             st["cjk"] += 1
             try:
@@ -130,8 +134,12 @@ def check_file(path):
     # ---- 7 指定文件的 ASSY / CUT ----
     if any(k in st["file"] for k in NEED_ASSY) and st["assy"] == 0:
         problems.append("装配示意层 ASSY 为空")
-    if any(k in st["file"] for k in NEED_CUT) and st["cut"] == 0:
+    if (any(k in st["file"] for k in NEED_CUT) and st["cut"] == 0
+            and not ("托盘" in st["file"] and st["plastic_reference"] and st["mark"] > 0)):
         problems.append("裁切层 CUT 为空")
+    if ("托盘" in st["file"] and st["cut"] == 0
+            and not (st["plastic_reference"] and st["mark"] > 0)):
+        problems.append("可下料托盘的裁切层 CUT 为空（塑料一次成型外廓参考除外）")
     return problems, st
 def dump_text(path):
     """把文件里的文字与尺寸文字解出来（供现场在**不开 CAD** 的情况下核对内容是否正确）。

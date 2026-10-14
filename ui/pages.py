@@ -11,9 +11,11 @@ import tempfile
 import time
 import traceback
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QPushButton, QScrollArea,
+                               QSplitter, QVBoxLayout, QWidget)
+import shiboken6
 
 import backend
 import price_lib
@@ -120,6 +122,10 @@ class BasePage(QWidget):
         self.form.setContentsMargins(0, 0, 8, 0)
         self.form.setSpacing(8)
         left.setWidget(lw)
+        self.form_scroll = left
+        app = QApplication.instance()
+        if app is not None:
+            app.focusChanged.connect(self._ensure_left_focus_visible)
         left.setMinimumWidth(560)
         right = QWidget()
         rv = QVBoxLayout(right)
@@ -229,6 +235,29 @@ class BasePage(QWidget):
     def _touched(self, *_):
         self.refresh()
         self._sync_export_hint()
+
+    def _ensure_left_focus_visible(self, _previous, current):
+        area = self.form_scroll
+        content = area.widget()
+        app = QApplication.instance()
+        if app is None or current is None or not self.isVisible():
+            return
+        if (content is None or not shiboken6.isValid(current)
+                or not shiboken6.isValid(area) or not shiboken6.isValid(content)):
+            return
+        if not content.isAncestorOf(current):
+            return
+        QTimer.singleShot(
+            0, lambda: self._scroll_left_focus_into_view(area, content, current))
+
+    def _scroll_left_focus_into_view(self, area, content, current):
+        app = QApplication.instance()
+        if (app is None or not self.isVisible() or app.focusWidget() is not current
+                or not shiboken6.isValid(area) or not shiboken6.isValid(content)
+                or not shiboken6.isValid(current) or area.widget() is not content):
+            return
+        if content.isAncestorOf(current):
+            area.ensureWidgetVisible(current, 8, 8)
 
     def build_form(self):
         raise NotImplementedError
@@ -1055,24 +1084,28 @@ class PalletPage(BasePage):
     """托盘页：5 类材料 × 4 种结构 × 双向/四向进叉；按外尺寸出图，带国标/OEM 校核。"""
     title = "托盘"
     subtitle = ("按外尺寸（长×宽×总高含面板）+ 材料族 + 结构型式 + 进叉形式 → A3 图纸 + 1:1 DXF "
-                "+ STEP/STL + 参数表；逐向校核叉孔净宽/间距/墩宽/进叉高度（带标准与主机厂条款来源）。")
+                "+ STEP/STL + 参数表；逐向校核横截面净宽/间距/墩宽/进叉高度。货叉全路径扫掠与梁缺口不在当前模型内。")
     preview_name = "图纸-托盘三视图+轴测图_A3"
     temp_key = "pallet"
 
     def build_form(self):
         import pallet_lib as pl
 
+        self._size_pick_in_progress = False
         c0 = self.card("常用平面尺寸（点一下自动填长宽）")
         g0 = RowGrid(1)
-        self.f_size = seg_field("标准规格", [(k, v["name"]) for k, v in pl.SIZES.items()],
-                                "1200x800", on_change=self._size_pick, compact=True)
+        size_options = [(k, v["name"]) for k, v in pl.SIZES.items()]
+        size_options.append(("custom", "自定义"))
+        self.f_size = seg_field("尺寸快捷项", size_options, "1200x800",
+                                on_change=self._size_pick, compact=True)
         g0.add(self.f_size)
         c0.add(g0)
-
         c = self.card("外形与结构")
         g = RowGrid(2)
-        self.f_L = num_field("外长 L（mm）", 1200.0, 100, 20000, 10, 1, on_change=self._touched)
-        self.f_W = num_field("外宽 W（mm）", 800.0, 100, 20000, 10, 1, on_change=self._touched)
+        self.f_L = num_field("外长 L（mm）", 1200.0, 100, 20000, 10, 1,
+                             on_change=self._flat_size_edited)
+        self.f_W = num_field("外宽 W（mm）", 800.0, 100, 20000, 10, 1,
+                             on_change=self._flat_size_edited)
         self.f_H = num_field("总高 H（含面板，mm）", 126.0, 40, 2000, 1, 1,
                              on_change=self._touched, hint="面板上表面到地面")
         self.f_fam = seg_field("材料族", [(c_, n) for c_, n in pl.families()], "plywood",
@@ -1097,7 +1130,7 @@ class PalletPage(BasePage):
         self.f_ttop = num_field("顶铺板厚（mm）", 15.0, 3, 100, 1, 1, on_change=self._touched,
                                 hint="塑料填名义面板厚")
         self.f_tbot = num_field("底铺板厚（mm）", 0.0, 0, 100, 1, 1, on_change=self._touched,
-                                hint="0 = 单面")
+                                hint="0 = 单面；九脚顶层仍含横向铺板")
         self.f_bw = num_field("墩/纵梁宽（mm）", 80.0, 20, 200, 5, 1, on_change=self._touched,
                               hint="华为表6 ≤160")
         self.f_cw = num_field("横撑宽（mm）", 80.0, 20, 200, 5, 1, on_change=self._touched)
@@ -1135,13 +1168,28 @@ class PalletPage(BasePage):
         c4.add(g4)
         self.form.addStretch(1)
 
+    def _flat_size_edited(self):
+        if self._size_pick_in_progress:
+            return
+        self.f_size.seg.set_value("custom")
+        self._touched()
+
     def _size_pick(self, *_):
         import pallet_lib as pl
-        s = pl.SIZES.get(self.f_size.seg.value())
+
+        key = self.f_size.seg.value()
+        if key == "custom":
+            self._touched()
+            return
+        s = pl.SIZES.get(key)
         if s:
-            self.f_L.widget.setValue(s["L"])
-            self.f_W.widget.setValue(s["W"])
-        super()._touched()
+            self._size_pick_in_progress = True
+            try:
+                self.f_L.widget.setValue(s["L"])
+                self.f_W.widget.setValue(s["W"])
+            finally:
+                self._size_pick_in_progress = False
+        self._touched()
 
     def _args(self):
         return dict(dims=(self.f_L.widget.value(), self.f_W.widget.value(),
@@ -1162,6 +1210,10 @@ class PalletPage(BasePage):
 
     def refresh(self):
         a = self._args()
+        plastic = a["family"] == "plastic"
+        self.f_deck.seg.setEnabled(not plastic)
+        self.f_b.widget.setEnabled(not plastic)
+        self.f_g.widget.setEnabled(not plastic)
         try:
             _p, rows, d, errs = backend.pallet_plan(**a)
         except (Exception, SystemExit) as e:
@@ -1172,7 +1224,7 @@ class PalletPage(BasePage):
         actual = {"four": "四向进叉", "two": "双向进叉", "none": "无可用方向"}.get(
             d["entry_actual"], d["entry_actual"])
         entry_rows = [
-            ("实际进叉形式", f"{actual}（按构件排布逐向校核得出）"),
+            ("横截面指标推导进叉形式", f"{actual}（按净宽/间距判据；未校核货叉全路径扫掠/开口缺口）"),
             ("短边进叉（货叉沿长向）",
              f"净宽 {d['open_x']:g} · 间距 {self._g(d['gap_x_min'])} · {d['state_x']}"),
             ("长边进叉（货叉沿宽向）",

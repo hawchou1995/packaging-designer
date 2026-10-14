@@ -1,16 +1,12 @@
 # -*- coding: utf-8 -*-
-"""pallet_model —— 托盘 1:1 DXF + STEP/STL（v1.0.17 新增）。
+"""托盘 1:1 DXF 与 STEP/STL 装配体。
 
-DXF 分区（自上而下，互不重叠）：
-  A 区 下料件：顶/底铺板板条、纵梁、横撑、垫块（纸护角托盘另出护角条）
-  B 区 装配俯视（ASSY 层，**示意，非下料件·勿下料**）：与图纸俯视图同源（bands_x / bands_y）
-  C 区 说明（NOTES 层）+ 真尺寸标注（DIM 层）
-
-编码/字体/尺寸全部走 core/dxfutil（R2000 + GBK + 宋体样式 + DIMENSION 实体）。
-塑料托盘的顶板是一次成型整体 → 只出**外形参考**并注明「非下料件」。
-
-数模（STEP/STL）：板条 + 纵梁 + 横撑 + 垫块实体装配（钉接不建模），
-复用 grid_model 的 export_step / write_stl / stl_check，避免两套口径。
+DXF：CUT 只放可下料板件/结构毛坯，ASSY 为装配俯视示意，MARK 为整体成型外廓。
+塑料托盘只列一个 BOM 件；简化支撑盒体表示承载特征，不代表注塑筋位/真实模腔。
+九脚板条：三条纵向承载条对位三排脚块，横向顶铺板垂直铺在承载条上；底部拉结板仍按三列脚块对位。
+高度链：底板 z=[0,t_bot]，脚块 z=[t_bot,t_bot+h_leg]，顶承载条厚 `top_support_t`，横铺顶板从 `deck_top_base_z` 起，上表面严格为 H。
+田/日字纵横支撑按 h_leg/2 半搭接拆成无体积交叠盒体。
+STEP、STL 与轴测共享 items()；连接钉不建模。纸护角计入 BOM/CUT，但因截面和安装位置未定义，不伪造为 ASSY/STEP/STL 实体。
 """
 import os
 
@@ -18,37 +14,79 @@ GAP = 60.0          # 下料件之间的绘图间隔（数据 mm）
 NOTE_DY = 13.0
 
 
+def _subtract_intervals(span, cuts):
+    """从 [0, span] 中扣除合并后的区间，保留端点相接、不重叠的实体段。"""
+    merged = []
+    for a, b in sorted((max(0.0, a), min(span, b)) for a, b in cuts if b > 0 and a < span):
+        if b <= a:
+            continue
+        if merged and a <= merged[-1][1] + 1e-9:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    out, pos = [], 0.0
+    for a, b in merged:
+        if a > pos + 1e-9:
+            out.append((pos, a))
+        pos = max(pos, b)
+    if pos < span - 1e-9:
+        out.append((pos, span))
+    return out
+
+
 def items(p, d):
-    """装配实体清单（世界坐标，z 自 0 起，顶铺板上表面 z = H）。"""
+    """装配实体清单；底板 z=0，顶面上表面严格等于 H。"""
     out = []
     h, t_top, t_bot = d["h_leg"], d["t_top"], d["t_bot"]
     L, W = d["L"], d["W"]
-    if p.deck == "solid":
-        out.append(dict(name="top_deck", size=(L, W, t_top),
-                        center=(L / 2.0, W / 2.0, h + t_top / 2.0), group="top"))
-    else:
-        n = max(int(d["deck_n_top"]), 1)
-        pitch = d["deck_pitch"]
-        for i in range(n):
-            xc = i * pitch + p.b / 2.0
-            out.append(dict(name=f"top_board_{i+1}", size=(p.b, W, t_top),
-                            center=(xc, W / 2.0, h + t_top / 2.0), group="top"))
+    z_base = d.get("support_base_z", t_bot)
+
+    def add(name, size, origin, group):
+        dx, dy, dz = size
+        x0, y0, z0 = origin
+        out.append(dict(name=name, size=size,
+                        center=(x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0),
+                        group=group))
+
     if t_bot > 0:
-        n = max(int(d.get("deck_n_bot", 1)), 1)
-        pitch = d["deck_pitch"]
-        for i in range(n):
-            xc = i * pitch + p.b / 2.0
-            out.append(dict(name=f"bot_board_{i+1}", size=(p.b, W, t_bot),
-                            center=(xc, W / 2.0, t_bot / 2.0), group="bot"))
-    for i, yc in enumerate(d["y_runners"], start=1):
-        out.append(dict(name=f"runner_{i}", size=(L, p.bearer_w, h),
-                        center=(L / 2.0, yc, h / 2.0), group="static"))
-    for i, xc in enumerate(d["x_crosses"], start=1):
-        out.append(dict(name=f"cross_{i}", size=(p.cross_w, W, h),
-                        center=(xc, W / 2.0, h / 2.0), group="static"))
+        for i, (x0, y0, dx, dy) in enumerate(d["deck_bottom_rects"], start=1):
+            name = "bottom_deck" if d["deck_bottom_solid"] else f"bot_board_{i}"
+            add(name, (dx, dy, t_bot), (x0, y0, 0.0), "bot")
+
+    top_support_t = d["top_support_t"]
+    for i, (x0, y0, dx, dy) in enumerate(d["top_support_rects"], start=1):
+        add(f"top_runner_{i}", (dx, dy, top_support_t),
+            (x0, y0, d["top_support_z"]), "static")
+
+    for i, (x0, y0, dx, dy) in enumerate(d["deck_top_rects"], start=1):
+        name = "top_deck" if d["deck_top_solid"] else f"top_board_{i}"
+        add(name, (dx, dy, t_top), (x0, y0, d["deck_top_base_z"]), "top")
+    runners = list(d["y_runners"])
+    crosses = list(d["x_crosses"])
+    bw, cw = p.bearer_w, p.cross_w
+    base_name = "half_lap" if runners and crosses else "full_height"
+    if base_name == "half_lap":
+        half = h / 2.0
+        cross_bands = [(xc - cw / 2.0, xc + cw / 2.0) for xc in crosses]
+        runner_bands = [(yc - bw / 2.0, yc + bw / 2.0) for yc in runners]
+        for i, yc in enumerate(runners, start=1):
+            add(f"runner_{i}_lower", (L, bw, half), (0.0, yc - bw / 2.0, z_base), "static")
+            for j, (a, b) in enumerate(_subtract_intervals(L, cross_bands), start=1):
+                add(f"runner_{i}_upper_{j}", (b - a, bw, half),
+                    (a, yc - bw / 2.0, z_base + half), "static")
+        for i, xc in enumerate(crosses, start=1):
+            add(f"cross_{i}_upper", (cw, W, half),
+                (xc - cw / 2.0, 0.0, z_base + half), "static")
+            for j, (a, b) in enumerate(_subtract_intervals(W, runner_bands), start=1):
+                add(f"cross_{i}_lower_{j}", (cw, b - a, half),
+                    (xc - cw / 2.0, a, z_base), "static")
+    else:
+        for i, yc in enumerate(runners, start=1):
+            add(f"runner_{i}", (L, bw, h), (0.0, yc - bw / 2.0, z_base), "static")
+        for i, xc in enumerate(crosses, start=1):
+            add(f"cross_{i}", (cw, W, h), (xc - cw / 2.0, 0.0, z_base), "static")
     for i, (lx, ly) in enumerate(d["legs"], start=1):
-        out.append(dict(name=f"leg_{i}", size=(p.bearer_w, p.bearer_w, h),
-                        center=(lx, ly, h / 2.0), group="static"))
+        add(f"leg_{i}", (bw, bw, h), (lx - bw / 2.0, ly - bw / 2.0, z_base), "static")
     return out
 
 
@@ -80,38 +118,71 @@ def write_dxf(p, d, path):
 
     # ---------------- A 区：下料件 ----------------
     y = 0.0
-    # 顶铺板
+    # 顶铺板下料 / 外形参考：位置与 3D 共用 deck_top_rects。
     if plastic:
         du.poly(msp, [(0, y), (L, y), (L, y + W), (0, y + W)], layer="MARK")
-        du.note(msp, f"顶板（一次成型整体 · 外形参考 · 非下料件）  {L:g} × {W:g} × {t_top:g}（名义）",
+        du.note(msp, f"塑料托盘一次成型外廓参考（非下料件）  {L:g} × {W:g} × {H:g}",
                 (0.0, y + W + 14.0), h=12.0)
         y -= (W + GAP + 20.0)
-    elif p.deck == "solid":
+    elif d["deck_top_solid"]:
         du.poly(msp, [(0, y), (L, y), (L, y + W), (0, y + W)], layer="CUT")
         du.note(msp, f"顶铺板（满铺）1 张  {L:g} × {W:g} × {t_top:g}",
                 (0.0, y + W + 14.0), h=12.0)
         y -= (W + GAP + 20.0)
-    else:
-        n = max(int(d["deck_n_top"]), 1)
-        pitch = d["deck_pitch"]
-        for i in range(n):
-            yy = y - i * (p.b + 20.0)
-            x0 = i * pitch
-            du.poly(msp, [(x0, yy), (x0 + p.b, yy), (x0 + p.b, yy + W), (x0, yy + W)],
+    elif d["deck_axis"] == "x":
+        for x0, _y0, dx, dy in d["deck_top_rects"]:
+            du.poly(msp, [(x0, y), (x0 + dx, y), (x0 + dx, y + dy), (x0, y + dy)],
                     layer="CUT")
-        du.note(msp, f"顶铺板板条 x{n}（宽 {p.b:g} ／ 实际间距 {d['deck_gap_actual']:g} ／ 两端齐边）"
+        n = len(d["deck_top_rects"])
+        du.note(msp, f"顶铺板横向条板 x{n}（宽 {p.b:g}／实际间距 {d['deck_gap_actual']:g}）"
                      f"  单条 {W:g} × {p.b:g} × {t_top:g}",
                 (0.0, y + W + 14.0), h=12.0)
-        y -= (W + (n - 1) * (p.b + 20.0) + GAP + 20.0)
-    # 底铺板
-    if t_bot > 0:
-        du.poly(msp, [(0, y), (L, y), (L, y + W), (0, y + W)], layer="CUT")
-        du.note(msp, f"底铺板 1 张  {L:g} × {W:g} × {t_bot:g}",
-                (0.0, y + W + 14.0), h=12.0)
         y -= (W + GAP + 20.0)
+    else:
+        n = len(d["deck_top_rects"])
+        for i, (_x0, _y0, dx, dy) in enumerate(d["deck_top_rects"]):
+            yy = y - i * (dy + 20.0)
+            du.poly(msp, [(0, yy), (dx, yy), (dx, yy + dy), (0, yy + dy)], layer="CUT")
+        du.note(msp, f"顶铺板纵向条板 x{n}（按垫块三排对位；板宽 {p.b:g}）"
+                     f"  单条 {L:g} × {p.b:g} × {t_top:g}",
+                (0.0, y + p.b + 14.0), h=12.0)
+        y -= (n * (p.b + 20.0) + GAP + 20.0)
+
+    # 九脚板条的三条上部纵向承载条与横向铺板分开下料。
+    if d["top_support_rects"] and not plastic:
+        n = len(d["top_support_rects"])
+        for i, (_x0, _y0, dx, dy) in enumerate(d["top_support_rects"]):
+            yy = y - i * (dy + 20.0)
+            du.poly(msp, [(0, yy), (dx, yy), (dx, yy + dy), (0, yy + dy)], layer="CUT")
+        du.note(msp, f"上部纵向承载条 x{n}（对位三排脚块）  单条 {L:g} × {p.b:g} × {d['top_support_t']:g}",
+                (0.0, y + p.b + 14.0), h=12.0)
+        y -= (n * p.b + (n - 1) * 20.0 + GAP + 20.0)
+    # 底铺板：必须按与装配、BOM 相同的满铺/条板矩形下料。
+    if t_bot > 0 and not plastic:
+        if d["deck_bottom_solid"]:
+            du.poly(msp, [(0, y), (L, y), (L, y + W), (0, y + W)], layer="CUT")
+            du.note(msp, f"底铺板（满铺）1 张  {L:g} × {W:g} × {t_bot:g}",
+                    (0.0, y + W + 14.0), h=12.0)
+            y -= (W + GAP + 20.0)
+        elif d["deck_bottom_axis"] == "x":
+            for x0, _y0, dx, dy in d["deck_bottom_rects"]:
+                du.poly(msp, [(x0, y), (x0 + dx, y), (x0 + dx, y + dy), (x0, y + dy)],
+                        layer="CUT")
+            n = len(d["deck_bottom_rects"])
+            du.note(msp, f"底铺板横向条板 x{n}  单条 {W:g} × {p.b:g} × {t_bot:g}",
+                    (0.0, y + W + 14.0), h=12.0)
+            y -= (W + GAP + 20.0)
+        else:
+            n = len(d["deck_bottom_rects"])
+            for i, (_x0, _y0, dx, dy) in enumerate(d["deck_bottom_rects"]):
+                yy = y - i * (dy + 20.0)
+                du.poly(msp, [(0, yy), (dx, yy), (dx, yy + dy), (0, yy + dy)], layer="CUT")
+            du.note(msp, f"底铺板纵向条板 x{n}  单条 {L:g} × {p.b:g} × {t_bot:g}",
+                    (0.0, y + p.b + 14.0), h=12.0)
+            y -= (n * (p.b + 20.0) + GAP + 20.0)
     # 纵梁
     kr = len(d["y_runners"])
-    if kr:
+    if kr and not plastic:
         for i in range(kr):
             yy = y - i * (p.bearer_w + 20.0)
             du.poly(msp, [(0, yy), (L, yy), (L, yy + p.bearer_w), (0, yy + p.bearer_w)],
@@ -122,7 +193,7 @@ def write_dxf(p, d, path):
         y -= (kr * p.bearer_w + (kr - 1) * 20.0 + GAP + 20.0)
     # 横撑（右移，与纵梁同一行带）
     mkc = len(d["x_crosses"])
-    if mkc:
+    if mkc and not plastic:
         ox = L + 120.0
         for i in range(mkc):
             xx = ox + i * (W + 60.0)
@@ -132,7 +203,7 @@ def write_dxf(p, d, path):
                      f"{', '.join(f'{v:g}' for v in d['x_crosses'])}）  单条 {W:g} × {p.cross_w:g} × {h:g}",
                 (ox, y + GAP + W + 14.0), h=12.0)
     # 垫块
-    if d["legs"]:
+    if d["legs"] and not plastic:
         nx = int(round(len(d["legs"]) ** 0.5))
         ox = L + 120.0
         for i, (lx, ly) in enumerate(d["legs"]):
@@ -149,8 +220,8 @@ def write_dxf(p, d, path):
         for i in range(4):
             yy = y - i * (40.0 + 16.0)
             du.poly(msp, [(0, yy), (L, yy), (L, yy + 40.0), (0, yy + 40.0)], layer="CUT")
-        du.note(msp, f"纸护角条 x4（包边/墩脚，L 向）  单条 {L:g} × 40 × {max(t_top, 3.0):g}"
-                     f"；按 BB/T 0023-2004 选纵向抗压/抗弯等级",
+        du.note(msp, f"纸护角辅料条 x4（安装位置及 L 型截面由工艺确认，未计入托盘装配）"
+                     f"  单条 {L:g} × 40 × {max(t_top, 3.0):g}；按 BB/T 0023-2004 选纵向抗压/抗弯等级",
                 (0.0, y + 14.0), h=12.0)
         y -= (4 * 40.0 + 3 * 16.0 + GAP + 20.0)
 
@@ -159,15 +230,67 @@ def write_dxf(p, d, path):
     y_assy_bot = y_assy_top - W
     du.poly(msp, [(0, y_assy_bot), (L, y_assy_bot), (L, y_assy_top), (0, y_assy_top)],
             layer="ASSY", close=True)
-    if p.deck != "solid":
-        n = max(int(d["deck_n_top"]), 1)
-        pitch = d["deck_pitch"]
-        for i in range(n):
-            x0 = i * pitch
-            du.poly(msp, [(x0, y_assy_bot), (x0 + p.b, y_assy_bot),
-                          (x0 + p.b, y_assy_top), (x0, y_assy_top)], layer="CUT")
+    if not d["deck_top_solid"]:
+        for x0, y0, dx, dy in d["deck_top_rects"]:
+            du.poly(msp, [(x0, y_assy_bot + y0), (x0 + dx, y_assy_bot + y0),
+                          (x0 + dx, y_assy_bot + y0 + dy), (x0, y_assy_bot + y0 + dy)],
+                    layer="ASSY")
     elif plastic:
-        du.note(msp, "（顶板整体一次成型）", (4.0, y_assy_top - 12.0), h=10.0, layer="ASSY")
+        du.note(msp, "（一次成型整体面板；仅示意外廓）",
+                (4.0, y_assy_top - 12.0), h=10.0, layer="ASSY")
+    # 上层横板之下的纵向承载条：遮挡区隐藏，板缝可见区实画。
+    if d["top_support_rects"] and not plastic:
+        for x0, y0, dx, dy in d["top_support_rects"]:
+            for edge_y in (y0, y0 + dy):
+                if edge_y <= 1e-7 or edge_y >= W - 1e-7:
+                    continue
+                cursor = x0
+                for tx, ty, tdx, tdy in d["deck_top_rects"]:
+                    if not (ty + 1e-7 < edge_y < ty + tdy - 1e-7):
+                        continue
+                    a, b = max(x0, tx), min(x0 + dx, tx + tdx)
+                    if b <= a + 1e-7:
+                        continue
+                    if a > cursor + 1e-7:
+                        msp.add_line((cursor, y_assy_bot + edge_y), (a, y_assy_bot + edge_y),
+                                     dxfattribs={"layer": "ASSY"})
+                    msp.add_line((a, y_assy_bot + edge_y), (b, y_assy_bot + edge_y),
+                                 dxfattribs={"layer": "ASSY", "linetype": "HIDDEN"})
+                    cursor = max(cursor, b)
+                if cursor < x0 + dx - 1e-7:
+                    msp.add_line((cursor, y_assy_bot + edge_y),
+                                 (x0 + dx, y_assy_bot + edge_y),
+                                 dxfattribs={"layer": "ASSY"})
+    # 底部横向拉结板被顶铺板/纵承载条遮住的边段画隐藏线。
+    if (not plastic and p.struct == "jiujiao" and p.deck == "boards"
+            and d["deck_bottom_rects"]):
+        covers = d["top_support_rects"] + d["deck_top_rects"]
+        for x0, y0, dx, dy in d["deck_bottom_rects"]:
+            y1 = y0 + dy
+            for x in (x0, x0 + dx):
+                hidden = []
+                for tx, ty, tdx, tdy in covers:
+                    if tx + 1e-7 < x < tx + tdx - 1e-7:
+                        a, b = max(y0, ty), min(y1, ty + tdy)
+                        if b > a + 1e-7:
+                            hidden.append((a, b))
+                merged = []
+                for a, b in sorted(hidden):
+                    if merged and a <= merged[-1][1] + 1e-7:
+                        merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+                    else:
+                        merged.append((a, b))
+                cursor = y0
+                for a, b in merged:
+                    if a > cursor + 1e-7:
+                        msp.add_line((x, y_assy_bot + cursor), (x, y_assy_bot + a),
+                                     dxfattribs={"layer": "ASSY"})
+                    msp.add_line((x, y_assy_bot + a), (x, y_assy_bot + b),
+                                 dxfattribs={"layer": "ASSY", "linetype": "HIDDEN"})
+                    cursor = max(cursor, b)
+                if cursor < y1 - 1e-7:
+                    msp.add_line((x, y_assy_bot + cursor), (x, y_assy_bot + y1),
+                                 dxfattribs={"layer": "ASSY"})
     for (b0, b1) in d["bands_x"]:
         for e in (b0, b1):
             du.seg(msp, (0.0, y_assy_bot + e), (L, y_assy_bot + e), layer="ASSY")
@@ -201,12 +324,12 @@ def write_dxf(p, d, path):
     # ---------------- C 区：说明 ----------------
     y_notes = y_assy_bot - 40.0
     notes = [
-        "CUT 层 = 裁切轮廓（下料件）；ASSY 层 = 装配俯视示意（非下料件，勿下料）；"
+        "CUT 层 = 实际下料轮廓；ASSY 层 = 装配俯视示意（非下料件，勿下料）；"
         "DIM 层 = 尺寸标注；NOTES 层 = 本说明；MARK 层 = 一次成型件外形参考。",
         f"材料：{pc.PL.FAMILIES[p.family]['name']}（{pc.PL.FAMILIES[p.family]['cls']}）"
         f"；{pc.PL.treat_text(p.family, p.treat_code, p.ipcc_no)}。",
         f"结构：{pc.PL.STRUCTS[p.struct]['name']}（{pc.PL.STRUCTS[p.struct]['desc']}）；"
-        f"进叉形式：{pc.PL.ENTRY[p.entry]['name']}；墩/梁高（顶铺板下净高）{h:g}。",
+        f"进叉形式：{pc.PL.ENTRY[p.entry]['name']}；墩/梁净高 {h:g}；双面铺板间距按净高尺寸链计算。",
         f"平面尺寸：GB/T 2934-2007（联运通用平托盘 主要尺寸及公差）；国际口径 ISO 6780:2003。",
         f"进叉接口判据：叉孔净宽 ≥620（优选）/≥530（仅手动液压）、正交构件间距 ≥190、"
         f"叉内墩最大宽度 ≤160、进叉高度 90~156 —— 华为 DKBA 14512-2022.10 表6 与段270/段271。",
@@ -215,6 +338,17 @@ def write_dxf(p, d, path):
         f"本图仅表达外形与构件排布，未含厂方工艺修正系数与材料强度计算。"
         f"文字样式 HZ（宋体 TTF）· 中文按 GBK/ANSI_936 落盘 · DXF R2000 (AC1015)。",
     ]
+    if d["top_support_n"]:
+        notes.append(f"九脚顶面：纵向承载条×{d['top_support_n']}，横向顶铺板×{d['deck_n_top']}；"
+                     f"总高 H={H:g} mm，承载条下净高={h:g} mm。")
+        notes.append(d["deck_layout_basis"])
+    if plastic:
+        notes.append("塑料托盘为一次成型件：MARK 仅示外廓，CUT 不含独立板条/梁/垫块下料；3D 支撑为几何示意。")
+    if d["joint_type"] == "half_lap":
+        notes.append(f"田/日字纵横梁按半搭接实体表达，缺口深 {d['joint_depth']:g}；DXF 矩形为毛坯外形，缺口加工另按此尺寸执行。")
+    notes.append("进叉能力仅按 ADR-002 横截面净宽/间距指标判定；货叉全路径扫掠与梁缺口未建模，需按客户叉具/开口详图确认。")
+    if p.family == "papercorner":
+        notes.append("纸护角 4 条作为辅料下料计入 BOM；安装位置与 L 型折弯截面未定义，故不计入 ASSY/STEP/STL。")
     notes += [f"※ 校核：{t}（依据 {s_}）" for t, s_ in d["checks"][:6]]
     du.note_block(msp, notes, (0.0, y_notes), h=11.0, dy=NOTE_DY)
     du.save(doc, path)

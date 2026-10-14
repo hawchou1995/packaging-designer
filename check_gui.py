@@ -9,7 +9,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "ui"))
 
-from PySide6.QtWidgets import QApplication, QLineEdit, QTabWidget, QWidget   # noqa: E402
+from PySide6.QtCore import QPoint, Qt                                  # noqa: E402
+from PySide6.QtTest import QTest                                        # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication,
+                               QComboBox, QLineEdit, QTabWidget, QWidget)  # noqa: E402
 
 import theme                                          # noqa: E402
 
@@ -64,6 +67,66 @@ def run_case(app, page, outdir, prefix, tag, report):
     return n_gen, len(out_files)
 
 
+def focus_visibility_checks(app, window, checks):
+    window.setMinimumSize(980, 620)
+    window.resize(1000, 640)
+    window.show()
+    QTest.qWait(30)
+    app.processEvents()
+    focus_types = (QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit)
+    page_ok = []
+    for index, page in enumerate(window.pages):
+        window.stack.setCurrentIndex(index)
+        app.processEvents()
+        area = page.form_scroll
+        content = area.widget()
+        bar = area.verticalScrollBar()
+        bar.setValue(0)
+        app.processEvents()
+        candidates = [widget for widget in content.findChildren(QWidget)
+                      if isinstance(widget, focus_types) and widget.isEnabled()
+                      and widget.isVisible() and widget.focusPolicy() != Qt.NoFocus]
+        if not candidates:
+            checks.append(False)
+            page_ok.append(False)
+            print(f"焦点滚动 页{index + 1}: FAIL — 左侧未找到可聚焦输入控件")
+            continue
+        target = max(candidates,
+                     key=lambda widget: widget.mapTo(content, QPoint(0, 0)).y()
+                     + widget.height())
+        target.setFocus(Qt.OtherFocusReason)
+        QTest.qWait(30)
+        app.processEvents()
+        pos = target.mapTo(area.viewport(), QPoint(0, 0))
+        viewport = area.viewport().rect()
+        visible = (pos.x() >= 0 and pos.y() >= 0
+                   and pos.x() + target.width() <= viewport.width()
+                   and pos.y() + target.height() <= viewport.height())
+        page_ok.append(visible)
+        checks.append(visible)
+        print(f"焦点滚动 页{index + 1}: {'PASS' if visible else 'FAIL'} "
+              f"target={type(target).__name__} rect={pos.x()},{pos.y()} "
+              f"viewport={viewport.width()}x{viewport.height()}")
+
+    page = window.pages[-1]
+    window.stack.setCurrentWidget(page)
+    app.processEvents()
+    bar = page.form_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    app.processEvents()
+    before = bar.value()
+    page.table.setFocus(Qt.OtherFocusReason)
+    QTest.qWait(30)
+    app.processEvents()
+    unchanged = bar.value() == before
+    checks.append(unchanged)
+    print(f"焦点滚动 右侧结果表不驱动左滚动: {'PASS' if unchanged else 'FAIL'} "
+          f"before={before} after={bar.value()}")
+    window.stack.setCurrentIndex(0)
+    app.processEvents()
+    return page_ok, unchanged
+
+
 # -*- guard -*-
 def _iso_guard(base_dir):
     """离线测试护栏：把 Settings 指到临时 INI，禁止写用户真实注册表设置。"""
@@ -88,7 +151,9 @@ def main():
     w = main_app.MainWindow()
     os.makedirs(OUT, exist_ok=True)
     report = []
+    control_checks = []
 
+    focus_page_checks, focus_table_check = focus_visibility_checks(app, w, control_checks)
     # 1) 片材
     pg = w.pages[0]
     pg.f_L.widget.setValue(400); pg.f_W.widget.setValue(300); pg.f_H.widget.setValue(15)
@@ -180,6 +245,35 @@ def main():
     pg = w.pages[4]
     print("\n=== 托盘页（v1.0.17）===")
     pg.f_size.seg.set_value("1200x800"); pg._size_pick()
+    preset_size_ok = (pg.f_size.seg.value() == "1200x800"
+                      and pg.f_L.widget.value() == 1200.0
+                      and pg.f_W.widget.value() == 800.0)
+    control_checks.append(preset_size_ok)
+    print("托盘快捷规格 1200×800 填值:", preset_size_ok)
+    pg.f_H.widget.setValue(137.5)
+    pg.f_size.seg.set_value("1200x1000"); pg._size_pick()
+    preset_keeps_height = (pg.f_L.widget.value() == 1200.0
+                           and pg.f_W.widget.value() == 1000.0
+                           and pg.f_H.widget.value() == 137.5)
+    control_checks.append(preset_keeps_height)
+    print("托盘平面预设不改 H:", preset_keeps_height)
+    pg.f_L.widget.setValue(1234.5)
+    pg.f_W.widget.setValue(987.5)
+    custom_dims = (1234.5, 987.5, 137.5)
+    custom_selected = (pg.f_size.seg.value() == "custom"
+                       and pg._args()["dims"] == custom_dims)
+    control_checks.append(custom_selected)
+    print("托盘手改 L/W 切换自定义:", custom_selected)
+    pg.f_fam.seg.set_value("solidwood")
+    pg.f_struct.seg.set_value("jiujiao")
+    pg.refresh()
+    custom_persisted = pg.f_size.seg.value() == "custom" and pg._args()["dims"] == custom_dims
+    control_checks.append(custom_persisted)
+    print("托盘切材料/结构并刷新保留自定义尺寸:", custom_persisted)
+    pg.f_size.seg.set_value("1200x800"); pg._size_pick()
+    preset_keeps_manual_height = pg.f_H.widget.value() == 137.5
+    control_checks.append(preset_keeps_manual_height)
+    print("托盘恢复平面预设仍保留手动 H:", preset_keeps_manual_height)
     pg.f_H.widget.setValue(126.0)
     pg.f_fam.seg.set_value("plywood"); pg.f_struct.seg.set_value("chuanzi")
     pg.f_entry.seg.set_value("four"); pg.refresh()
@@ -188,11 +282,48 @@ def main():
              for i in range(pg.table.rowCount())]
     print("托盘 进叉校核行:", [r for r in _rows if "进叉" in r[0]][:3])
     print("托盘 生成按钮:", pg.btn_gen.isEnabled(), "|", pg.busy.status.text()[:60])
+    pg.f_fam.seg.set_value("plastic"); pg.refresh()
+    plastic_controls_disabled = (not pg.f_deck.seg.isEnabled()
+                                 and not pg.f_b.widget.isEnabled()
+                                 and not pg.f_g.widget.isEnabled())
+    control_checks.append(plastic_controls_disabled)
+    print("塑料一体件禁用木板参数:", plastic_controls_disabled)
+    pg.f_fam.seg.set_value("plywood"); pg.f_struct.seg.set_value("jiujiao"); pg.refresh()
+    ninefoot_gap_enabled = pg.f_g.widget.isEnabled()
+    control_checks.append(ninefoot_gap_enabled)
+    print("九脚横铺板间距可按目标编辑:", ninefoot_gap_enabled)
+    pg.f_struct.seg.set_value("chuanzi"); pg.refresh()
+    regular_gap_enabled = pg.f_g.widget.isEnabled()
+    control_checks.append(regular_gap_enabled)
+    print("连续纵梁板条间距可编辑:", regular_gap_enabled)
 
     # 实木 + 九脚：校验 IPPC 编号缺失会被提示
     pg.f_fam.seg.set_value("solidwood"); pg.f_struct.seg.set_value("jiujiao")
     pg.f_size.seg.set_value("1200x1000"); pg._size_pick()
     pg.f_H.widget.setValue(150.0); pg.refresh()
+    pg.f_deck.seg.set_value("boards"); pg.f_tbot.widget.setValue(0.0); pg.refresh()
+    def _pallet_table_text():
+        return " ".join(
+            (pg.table.item(i, 0).text() if pg.table.item(i, 0) else "") + " "
+            + (pg.table.item(i, 1).text() if pg.table.item(i, 1) else "")
+            for i in range(pg.table.rowCount()))
+    _single_rows = _pallet_table_text()
+    single_board_ready = (pg.btn_gen.isEnabled()
+                          and "上部纵向承载条" in _single_rows
+                          and "横向顶铺板" in _single_rows
+                          and "8 条" in _single_rows
+                          and "实际净间距 34.2857" in _single_rows)
+    control_checks.append(single_board_ready)
+    print("九脚单面含3条承载条+8条横板/实际间距且可生成:", single_board_ready)
+    pg.f_tbot.widget.setValue(15.0); pg.refresh()
+    _pallet_rows = _pallet_table_text()
+    double_board_ready = (pg.btn_gen.isEnabled()
+                          and "底部横向拉结板" in _pallet_rows
+                          and "上部纵向承载条" in _pallet_rows
+                          and "横向顶铺板" in _pallet_rows
+                          and "8 条" in _pallet_rows)
+    control_checks.append(double_board_ready)
+    print("九脚双面含上下连接层/8条横板且可生成:", double_board_ready)
     print("实木无编号提示:",
           any("处理机构编号" in (pg.table.item(i, 0).text() or "")
               or "处理机构编号" in (pg.table.item(i, 1).text() or "")
@@ -284,7 +415,9 @@ def main():
     print(f"  对话框冒烟：{len(dlg_checks) - bad_dlg}/{len(dlg_checks)} 通过")
 
     print("\n=== GUI 端到端（生成 → 导出）===")
-    bad = 0
+    bad_ui = sum(1 for ok in control_checks if not ok)
+    print(f"  托盘参数适用性：{len(control_checks)-bad_ui}/{len(control_checks)} 通过")
+    bad = bad_ui
     for tag, n_gen, n_out, msg, ok, _miss in report:
         bad += 0 if ok else 1
         print(f"  {'✓' if ok else '✗'} {tag:14s} 生成 {n_gen:3d} → 导出 {n_out:3d}  {msg}")
